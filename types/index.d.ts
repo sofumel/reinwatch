@@ -15,7 +15,6 @@ export type AgentRow = {
   parentId?: string          // the spawning agent; absent = the main conversation
   runId?: string             // workflow run id
   isTeammate: boolean
-  permissionMode?: string
   status: RowStatus
   isStopped: boolean         // the user pressed Stop and has not allowed resume
   inTurn: boolean

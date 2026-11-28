@@ -1,6 +1,6 @@
 import type { TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import type { AgentRow } from '../types'
-import type { Tracker } from './tracker.ts'
+import type { Tracker } from './tracker'
 
 export const STOP_DENY = 'The user stopped this agent from reinwatch.'
 export const STOP_REPLY = 'The user stopped this agent. Report what you have so far and do not resume or retry this task unless the user asks.'

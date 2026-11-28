@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { Summary } from '../types'
-import { buttonBoxes, columnBoxes, drawnTexts, mountBand, readAlerts, readState, spawn, standIns, start, tool, turn, step, type Mounted } from './helpers.ts'
+import { buttonBoxes, columnBoxes, drawnTexts, mountBand, readAlerts, readState, spawn, standIns, start, tool, turn, step, type Mounted } from './helpers'
 
 const SEC = 1000
 const fakeKey = 'gh' + 'p_' + 'A'.repeat(36)

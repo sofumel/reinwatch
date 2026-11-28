@@ -1,7 +1,8 @@
-import { expect, test } from 'claude-code/testing'
-import { addTurn, dayOf, HISTORY_KEY, localTime, parseDays, totals } from '../hooks/history.ts'
+import type { On } from 'claude-code'
+import { expect, test, type Engine } from 'claude-code/testing'
+import { addTurn, dayOf, HISTORY_KEY, localTime, parseDays, totals } from '../hooks/history'
 import type { Summary, TurnSummary } from '../types'
-import { end, mountPane, readState, readStore, seedStore, spawn, standIns, start, step, tool, turn } from './helpers.ts'
+import { end, mountPane, readState, readStore, seedStore, spawn, standIns, start, step, tool, turn } from './helpers'
 
 const now = Date.UTC(2026, 10, 3, 12)
 const DAY = 86_400_000
@@ -289,4 +290,58 @@ test('totals takes the maximum over the window and sums the rest', () => {
     { day: '2026-11-09', agents: 1, tokens: 1, activeMs: 1, maxTokens: 8888, maxActiveMs: 8888 }
   ]
   expect(totals(days, now)).toEqual({ agents: 3, tokens: 30, activeMs: 300, maxTokens: 12, maxActiveMs: 70 })
+})
+
+// Stands in for $.session.usage(): each call answers the next 5-hour reading (null: no plan limits reported).
+const limitReadings = (percents: (number | null)[]) => {
+  let i = 0
+  return () => {
+    const p = percents[Math.min(i++, percents.length - 1)] ?? null
+    const rateLimits = p === null ? [] : [{ kind: 'seven_day', percentUsed: 12 }, { kind: 'five_hour', percentUsed: p }]
+    return { value: { startedAt: 0, context: { window: 200_000 }, rateLimits } }
+  }
+}
+
+// One main turn in which an agent works, the 5-hour limit read as the given readings; the summary's text.
+async function summaryWith($: Engine, on: On, readings: (number | null)[]): Promise<string | undefined> {
+  const { setUsage } = standIns(on, [], { now: Date.UTC(2026, 10, 5, 12) })
+  on('session.usage', limitReadings(readings))
+  await start($)
+  await turn($, undefined, 'start')
+  await spawn($, 'a1', { description: 'Background job' })
+  setUsage(usage)
+  await turn($, 'a1', 'start')
+  await step($, 'a1')
+  await turn($, 'a1', 'end')
+  await turn($, undefined, 'end')
+  return (await readState($, 'summary') as Summary | null)?.text
+}
+
+test('the turn summary shows how far the 5-hour limit moved during the turn', async ($, on) => {
+  expect(await summaryWith($, on, [34, 41.2])).toBe('1 agent · 1.2k tok · 0s active combined · longest: "Background job" 0s active · 5h limit 34% → 41% this turn')
+})
+
+test('no limit text off a subscription', async ($, on) => {
+  expect(await summaryWith($, on, [null, null])).toBe('1 agent · 1.2k tok · 0s active combined · longest: "Background job" 0s active')
+})
+
+test('no limit text when the 5-hour window started over during the turn', async ($, on) => {
+  expect(await summaryWith($, on, [90, 3])).toBe('1 agent · 1.2k tok · 0s active combined · longest: "Background job" 0s active')
+})
+
+test("on a session's first turn the 5-hour limit starts from the first reading Claude Code pushes", async ($, on) => {
+  const { setUsage } = standIns(on, [], { now: Date.UTC(2026, 10, 5, 12) })
+  // Before the session's first model response nothing is reported; the first response then brings the reading.
+  on('session.usage', limitReadings([null, 41.2]))
+  await start($)
+  await turn($, undefined, 'start')
+  await $.session.measure({ context: { window: 200_000 }, rateLimits: [{ kind: 'five_hour', percentUsed: 34 }], changed: ['rateLimits'] })
+  await spawn($, 'a1', { description: 'Background job' })
+  setUsage(usage)
+  await turn($, 'a1', 'start')
+  await step($, 'a1')
+  await turn($, 'a1', 'end')
+  await turn($, undefined, 'end')
+  expect((await readState($, 'summary') as Summary | null)?.text)
+    .toBe('1 agent · 1.2k tok · 0s active combined · longest: "Background job" 0s active · 5h limit 34% → 41% this turn')
 })

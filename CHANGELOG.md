@@ -4,6 +4,21 @@ All notable changes to `reinwatch` are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] — 2026-11-28
+
+### Added
+
+- With a Claude subscription, the turn summary shows how far the 5-hour usage limit moved during the turn (`5h limit 34% → 41% this turn`).
+
+### Changed
+
+- Requires Claude Code 2.1.326 or later.
+- reinwatch's tool hooks match only subagents' calls, so the main conversation's tool calls never pass through reinwatch (newer Claude Code versions keep a hooked call from moving to the background).
+
+### Fixed
+
+- Active time counts a tool call from when it starts to run: waiting for your approval no longer counts in the desktop app, and the run after you approve now counts in the terminal.
+
 ## [1.1.0] — 2026-11-19
 
 ### Added

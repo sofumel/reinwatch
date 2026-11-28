@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
-import { fingerprint } from '../hooks/fingerprint.ts'
-import { NESTED_TOOLS, activeMs, adoptReadBack, allowResume, endListed, foldReadBack, asksPerson, endMainTurn, listDue, markStopped, newTracker, noteSpawn,
-  newTokens, stepEnded, stepStarted, toolAsked, toolEnded, toolStarted, turnEnded, turnStarted, type Tracker } from '../hooks/tracker.ts'
+import { fingerprint } from '../hooks/fingerprint'
+import { NESTED_TOOLS, activeMs, adoptReadBack, allowResume, endListed, foldReadBack, endMainTurn, listDue, markStopped, newTracker, noteSpawn,
+  newTokens, stepEnded, stepStarted, toolEnded, toolRunning, toolStarted, turnEnded, turnStarted, type Tracker } from '../hooks/tracker'
 import type { AgentRow } from '../types'
 
 const MIN = 60_000
@@ -9,7 +9,14 @@ const spawn = (t: Tracker, id: string, now = 0, extra = {}) =>
   noteSpawn(t, { agentId: id, description: 'Fix tests', type: 'general-purpose', model: 'm1', isTeammate: false, isResume: false, ...extra }, now)
 const use = (u: Partial<Record<'input_tokens' | 'output_tokens' | 'cache_read_input_tokens' | 'cache_creation_input_tokens', number>>) =>
   ({ input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model: 'm2', ...u })
-const call = (t: Tracker, id: string, c: string, at: number, tool = 'Bash', key = 'k') => toolStarted(t, { agentId: id, toolUseId: c, tool, key }, at)
+// A call that is made but does not run yet (it waits on a permission check).
+const callWaiting = (t: Tracker, id: string, c: string, at: number, tool = 'Bash', key = 'k') => toolStarted(t, { agentId: id, toolUseId: c, tool, key }, at)
+// A call that runs as soon as it is made.
+const call = (t: Tracker, id: string, c: string, at: number, tool = 'Bash', key = 'k') => {
+  const count = callWaiting(t, id, c, at, tool, key)
+  toolRunning(t, c, at)
+  return count
+}
 // The row as the tracker holds it right now. Read it again after each event instead of keeping an old reference.
 const rowOf = (t: Tracker, id: string): AgentRow => {
   const row = t.agents[id]
@@ -58,13 +65,14 @@ test('idle time between turns is not counted', () => {
   expect(activeMs(rowOf(t, 'a1'), 600 * MIN)).toBe(2 * MIN)
 })
 
-test('a call that waits on a person stops counting at the ask', () => {
+test('a call counts only from when it runs', () => {
   const t = newTracker()
   spawn(t, 'a1')
-  call(t, 'a1', 'c1', 0)
-  toolAsked(t, 'c1', 1000)
-  toolEnded(t, 'c1', 'ok', 3_600_000)
-  expect(activeMs(rowOf(t, 'a1'), 3_600_000)).toBe(1000)
+  callWaiting(t, 'a1', 'c1', 0)
+  expect(activeMs(rowOf(t, 'a1'), 600_000)).toBe(0)
+  toolRunning(t, 'c1', 600_000)
+  toolEnded(t, 'c1', 'ok', 660_000)
+  expect(activeMs(rowOf(t, 'a1'), 3_600_000)).toBe(60_000)
 })
 
 test("Agent and Workflow calls are not the parent's time", () => {
@@ -203,12 +211,6 @@ test('work done between two summaries is in the next one, whenever it was done',
   expect(endMainTurn(t, 901_000)).toBeNull()
 })
 
-test('asksPerson', () => {
-  expect([asksPerson('ask', 'person', 'default'), asksPerson('ask', 'person', undefined), asksPerson('ask', 'person', 'bypassPermissions'),
-    asksPerson('ask', 'person', 'auto'), asksPerson('ask', undefined, 'default'), asksPerson('allow', 'person', 'default')])
-    .toEqual([true, true, false, false, false, false])
-})
-
 test('fingerprint ignores call ids and key order', () => {
   expect(fingerprint('Bash', { command: 'ls', tool_use_id: '1', agentId: 'a' })).toBe(fingerprint('Bash', { agentId: 'b', tool_use_id: '2', command: 'ls' }))
   expect(fingerprint('Bash', { command: 'ls' })).not.toBe(fingerprint('Bash', { command: 'ls -a' }))
@@ -237,9 +239,9 @@ test('a spawn fills in the row an earlier event made and keeps what it counted',
   const t = newTracker()
   stepStarted(t, 'a1', 0)
   stepEnded(t, 'a1', use({ output_tokens: 7 }), 500)
-  spawn(t, 'a1', 600, { parentId: 'p1', runId: 'wf_1', isTeammate: true, permissionMode: 'default' })
+  spawn(t, 'a1', 600, { parentId: 'p1', runId: 'wf_1', isTeammate: true })
   expect(rowOf(t, 'a1')).toMatchObject({ description: 'Fix tests', type: 'general-purpose', parentId: 'p1', runId: 'wf_1',
-    isTeammate: true, permissionMode: 'default', status: 'running', firstSeenAt: 0, lastActiveAt: 600 })
+    isTeammate: true, status: 'running', firstSeenAt: 0, lastActiveAt: 600 })
   expect(rowOf(t, 'a1').tokens.output).toBe(7)
   expect(activeMs(rowOf(t, 'a1'), 600)).toBe(500)
 })
@@ -252,8 +254,8 @@ test('every event marks its agent active at that moment', () => {
     [5, () => spawn(t, 'a1', 5, { isResume: true })],
     [10, () => turnStarted(t, 'a1', 10)],
     [20, () => stepStarted(t, 'a1', 20)],
-    [30, () => call(t, 'a1', 'c1', 30)],
-    [40, () => toolAsked(t, 'c1', 40)],
+    [30, () => callWaiting(t, 'a1', 'c1', 30)],
+    [40, () => toolRunning(t, 'c1', 40)],
     [50, () => stepEnded(t, 'a1', null, 50)],
     [60, () => toolEnded(t, 'c1', 'ok', 60)],
     [70, () => markStopped(t, 'a1', 70)],
@@ -323,30 +325,27 @@ test('a new turn is counted, and a stopped agent stays stopped through it', () =
   expect(rowOf(t, 'a1').status).toBe('stopping')
 })
 
-test('an ask takes the call out of the busy time but leaves it open; unknown ids change nothing', () => {
+test('a call that never runs is open but adds no time; unknown ids change nothing', () => {
   const t = newTracker()
   spawn(t, 'a1')
-  call(t, 'a1', 'c1', 0)
-  toolAsked(t, 'c1', 1000)
+  callWaiting(t, 'a1', 'c1', 0)
   expect(rowOf(t, 'a1')).toMatchObject({ openTools: 1, busy: 0, busySince: null })
-  expect(t.calls.c1).toEqual({ agentId: 'a1', isCounted: false })
-  toolEnded(t, 'c1', 'ok', 3_600_000)
+  toolEnded(t, 'c1', 'denied', 3_600_000)
   expect(rowOf(t, 'a1')).toMatchObject({ openTools: 0, busy: 0, status: 'running' })
-  expect(activeMs(rowOf(t, 'a1'), 3_600_000)).toBe(1000)
+  expect(activeMs(rowOf(t, 'a1'), 3_600_000)).toBe(0)
   expect(t.calls).toEqual({})
   const before = JSON.stringify(t)
-  toolAsked(t, 'nope', 5)
+  toolRunning(t, 'nope', 5)
   toolEnded(t, 'nope', 'error', 5)
   expect(JSON.stringify(t)).toBe(before)
 })
 
-test("an ask stops only its own call's time", () => {
+test("a call that waits leaves another call's time running", () => {
   const t = newTracker()
   spawn(t, 'a1')
-  call(t, 'a1', 'c1', 0)
   call(t, 'a1', 'c2', 0, 'Bash', 'k2')
-  toolAsked(t, 'c1', 1000)
-  toolEnded(t, 'c1', 'ok', 1500)
+  callWaiting(t, 'a1', 'c1', 0)
+  toolEnded(t, 'c1', 'denied', 1500)
   toolEnded(t, 'c2', 'ok', 3000)
   expect(activeMs(rowOf(t, 'a1'), 3000)).toBe(3000)
 })
@@ -461,11 +460,6 @@ test('a summary never takes back time a stale clock read closed short, and never
   expect(endMainTurn(t, 13_000)).toEqual({ agents: 1, newAgents: 0, tokens: 0, activeMs: 1000, longest: { id: 'a1', activeMs: 1000 }, rows: [{ id: 'a1', tokens: 0, activeMs: 1000, totalTokens: 7, totalActiveMs: 5000 }] })
 })
 
-test('asksPerson: only bypassPermissions, auto and dontAsk skip the person', () => {
-  expect(['bypassPermissions', 'auto', 'dontAsk', 'acceptEdits', 'plan', 'default'].map((mode) => asksPerson('ask', 'person', mode)))
-    .toEqual([false, false, false, true, true, true])
-})
-
 test('new tokens leave cache reads out', () => {
   expect(newTokens({ input: 10, cacheWrite: 20, cacheRead: 1000, output: 5 })).toBe(35)
 })
@@ -494,24 +488,25 @@ test('fingerprint leaves out the tool and requestMeta keys and keeps array order
   expect(fingerprint('X', { list: [1, 2] })).not.toBe(fingerprint('X', { list: [2, 1] }))
 })
 
-test('asking a nested call, or the same call twice, leaves the clock alone', () => {
+test('running a nested call, or the same call twice, adds no extra time', () => {
   const t = newTracker()
   spawn(t, 'a1')
-  call(t, 'a1', 'n1', 0, 'Agent')
-  toolAsked(t, 'n1', 1000)
+  callWaiting(t, 'a1', 'n1', 0, 'Agent')
+  toolRunning(t, 'n1', 0)
   expect(rowOf(t, 'a1').busy).toBe(0)
-  call(t, 'a1', 'c1', 2000)
-  toolAsked(t, 'c1', 3000)
-  toolAsked(t, 'c1', 4000)
-  expect(rowOf(t, 'a1').busy).toBe(0)
-  expect(activeMs(rowOf(t, 'a1'), 9000)).toBe(1000)
+  callWaiting(t, 'a1', 'c1', 2000)
+  toolRunning(t, 'c1', 3000)
+  toolRunning(t, 'c1', 4000)
+  expect(rowOf(t, 'a1').busy).toBe(1)
+  toolEnded(t, 'c1', 'ok', 9000)
+  expect(activeMs(rowOf(t, 'a1'), 9000)).toBe(6000)
 })
 
-test("a resume that leaves out parent, run and mode keeps the row's own", () => {
+test("a resume that leaves out parent and run keeps the row's own", () => {
   const t = newTracker()
-  spawn(t, 'a1', 0, { parentId: 'p1', runId: 'wf_1', permissionMode: 'plan' })
+  spawn(t, 'a1', 0, { parentId: 'p1', runId: 'wf_1' })
   spawn(t, 'a1', 5, { isResume: true })
-  expect(rowOf(t, 'a1')).toMatchObject({ parentId: 'p1', runId: 'wf_1', permissionMode: 'plan' })
+  expect(rowOf(t, 'a1')).toMatchObject({ parentId: 'p1', runId: 'wf_1' })
 })
 
 test('a second start of the same call is ignored', () => {

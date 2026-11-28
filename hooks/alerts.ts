@@ -1,7 +1,7 @@
 import type { Alert, AlertKind, AgentRow, Settings } from '../types'
-import { clean } from './clean.ts'
-import { formatDuration, formatTokens, label } from './format.ts'
-import { activeMs, newTokens, type Tracker } from './tracker.ts'
+import { clean } from './clean'
+import { formatDuration, formatTokens, label } from './format'
+import { activeMs, newTokens, type Tracker } from './tracker'
 
 // The warning rules: plain functions over the tracker. Each warning is raised once per key, and `t.fired` remembers it.
 

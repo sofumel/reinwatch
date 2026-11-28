@@ -3,6 +3,7 @@ import { mock, type Engine, type MockClock } from 'claude-code/testing'
 import type { AgentRow, Alert } from '../types'
 
 // The engine's side of a test: every hook here stands for something beneath the plugin.
+const BENEATH = 'beneath'
 const held = new Map<string, { value: unknown; version: number }>()
 const stored = new Map<string, unknown>()
 
@@ -58,6 +59,7 @@ export function standIns(on: On, listed: AgentInfo[] = [], answers: { view?: { d
   on('store.keys', () => ({ value: [...stored.keys()] }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  on('session.measure', (_, e) => ({ changed: e.changed }))
   on('command.register', (_, e) => {
     if (answers.commandFails === true) throw new Error('no commands here')
     return { value: { command: e.name } }
@@ -71,8 +73,9 @@ export function standIns(on: On, listed: AgentInfo[] = [], answers: { view?: { d
     return { value: { isSent: true, channel: 'test' as never } }
   })
   on('ui.view', (_, e) => { seen.views.push(e); return { value: answers.view ?? {} } })
-  // Beneath the plugins nothing draws: a band that yields (next) reaches here and draws nothing.
-  on('ui.render', ($, e) => { const { Box } = $.ui.resolve(e); return Box({}) as never })
+  // Beneath the plugins nothing draws: a band that yields (next) reaches here and draws nothing. Its empty Box is keyed
+  // so that columnBoxes can tell the engine's own column (which stacks a band over what is beneath) from the plugin's.
+  on('ui.render', ($, e) => { const { Box } = $.ui.resolve(e); return Box({ key: BENEATH }) as never })
   on('agent.list', async () => { lists.calls += 1; if (listGate !== null) await listGate; return { value: listed } })
   on('session.send', (_, e) => { seen.sent.push({ to: e.to, text: e.text }); return answers.send ?? { isDelivered: true as const } })
   on('agent.spawn', (_, e) => ({ model: e.model ?? 'test-model', agentId: e.resume?.agentId ?? e.name }))
@@ -192,13 +195,16 @@ export const drawnTexts = async (ui: Mounted): Promise<string[]> => {
   return out
 }
 
-// Every Box in a drawing that stacks its children in a column: the rows that must be spaced by step.
+// Every Box in the plugin's drawing that stacks its children in a column: the rows that must be spaced by step. The
+// engine's own column, which stacks a band over what is drawn beneath it (Claude Code 2.1.331), is not the plugin's.
 export const columnBoxes = async (ui: Mounted): Promise<Drawn[]> => {
   const out: Drawn[] = []
   const walk = (node: unknown): void => {
     if (!isDrawn(node)) return
-    if (node.type === 'Box' && node.props?.flexDirection === 'column') out.push(node)
-    ;(node.children ?? []).forEach(walk)
+    const kids = node.children ?? []
+    const isEngineStack = kids.some(k => isDrawn(k) && k.props?.key === BENEATH)
+    if (node.type === 'Box' && node.props?.flexDirection === 'column' && !isEngineStack) out.push(node)
+    kids.forEach(walk)
   }
   walk(await ui.drawn())
   return out

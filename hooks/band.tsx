@@ -1,9 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { On } from 'claude-code'
 import type { AgentRow, Alert, Summary } from '../types'
-import { ASK_TO_STOP, ASKED_TOAST, cannotMessage, cannotShow, hasMainView, isLive, masker, type ListCache, type WatchActions } from './actions.ts'
-import { breakdownLine, label } from './format.ts'
-import { PANE_ID, PANE_TITLE } from './pane.tsx'
+import { ASK_TO_STOP, ASKED_TOAST, cannotMessage, cannotShow, hasMainView, isLive, masker, type ListCache, type WatchActions } from './actions'
+import { breakdownLine, label } from './format'
+import { PANE_ID, PANE_TITLE } from './pane'
 
 // Twins of the atoms register.tsx and pane.tsx declare (same ref, initial value and shape tag): the engine refuses imported atoms.
 const agentsAtom = atom({ plugin: 'reinwatch', key: 'agents' } as const, {} as Record<string, AgentRow>, { shape: 'agents-1' })

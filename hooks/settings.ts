@@ -1,6 +1,6 @@
 import type { PluginOptions } from 'claude-code'
 import type { AlertKind, Settings } from '../types'
-import { clean } from './clean.ts'
+import { clean } from './clean'
 
 // These defaults must match the ones in .claude-plugin/plugin.json.
 const DEFAULTS: Settings = {

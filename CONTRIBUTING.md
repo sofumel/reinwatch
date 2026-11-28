@@ -12,7 +12,7 @@ Thanks! Bug fixes, docs and features are all welcome.
 
 ## Setup and tests
 
-You need Claude Code 2.1.300 or later and `tsc`.
+You need Claude Code 2.1.326 or later and `tsc`.
 
 ```sh
 claude plugin test .               # run the tests in tests/

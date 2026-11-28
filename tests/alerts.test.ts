@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
-import { checkAgent, checkAll, checkSpawn, pruneDismissed } from '../hooks/alerts.ts'
-import { readSettings } from '../hooks/settings.ts'
-import { newTokens, newTracker, noteSpawn, stepEnded, stepStarted, toolEnded, toolStarted, turnEnded, turnStarted, type Tracker } from '../hooks/tracker.ts'
+import { checkAgent, checkAll, checkSpawn, pruneDismissed } from '../hooks/alerts'
+import { readSettings } from '../hooks/settings'
+import { newTokens, newTracker, noteSpawn, stepEnded, stepStarted, toolEnded, toolStarted, turnEnded, turnStarted, type Tracker } from '../hooks/tracker'
 
 const MIN = 60_000
 const SEC = 1000

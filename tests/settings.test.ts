@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { readSettings } from '../hooks/settings.ts'
+import { readSettings } from '../hooks/settings'
 
 test('defaults match plugin.json', () => {
   expect(readSettings({})).toEqual({ activeMs: 1_800_000, tokenLimit: 1_000_000, repeatCount: 5, failStreak: 5,

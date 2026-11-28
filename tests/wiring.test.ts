@@ -1,8 +1,8 @@
 import { expect, test } from 'claude-code/testing'
-import { label } from '../hooks/format.ts'
-import { STOP_DENY, STOP_REPLY } from '../hooks/stop.ts'
+import { label } from '../hooks/format'
+import { STOP_DENY, STOP_REPLY } from '../hooks/stop'
 import type { Summary } from '../types'
-import { mountPane, readAgents, readAlerts, readState, seedStore, spawn, standIns, start, stateVersion, step, tool, turn } from './helpers.ts'
+import { mountPane, readAgents, readAlerts, readState, seedStore, spawn, standIns, start, stateVersion, step, tool, turn } from './helpers'
 
 const SEC = 1000
 const MIN = 60_000
@@ -98,19 +98,33 @@ test('a long tool call raises the long warning while it runs', { options: { acti
   await run
 })
 
-test('a permission ask stops the clock for that call', { timeoutMs: 30_000 }, async ($, on) => {
+test('the wait before a call runs is not counted, and its run is', { timeoutMs: 30_000 }, async ($, on) => {
   const { clock } = standIns(on)
-  on('tool.check', (_, e) => ({ decision: e.approver === 'person' ? 'ask' : 'allow' }))
+  // The permission check settles ten minutes after the call is made.
+  on('tool.check', async () => { await clock.sleep(600_000); return { decision: 'allow' } })
   await start($)
-  await spawn($, 'a1', { permissionMode: 'default' })
+  await spawn($, 'a1')
   await turn($, 'a1', 'start')
-  const run = $.tool.call({ tool: 'Bash', command: 'sleep 600000', agentId: 'a1', tool_use_id: 'c1' })
-  await $.tool.check({ tool: 'Bash', input: {}, tool_use_id: 'c1', agentId: 'a1', approver: 'person' })
-  await clock.advance(600_000)
+  const run = tool($, 'a1', 'sleep 60000')
+  await clock.advance(660_000)
   await run
   await clock.advance(SEC)
-  const row = (await readAgents($))['a1']
-  expect(row?.activeMs).toBeLessThan(1000)
+  expect((await readAgents($))['a1']?.activeMs).toBe(60_000)
+})
+
+test('a call approved at a prompt counts from when it runs', { timeoutMs: 30_000 }, async ($, on) => {
+  const { clock } = standIns(on)
+  on('tool.check', () => ({ decision: 'ask' }))
+  // The answer to the prompt, a yes, comes ten minutes after the call is made.
+  on('classic.PermissionRequest', async () => { await clock.sleep(600_000); return { decision: { behavior: 'allow' } } })
+  await start($)
+  await spawn($, 'a1')
+  await turn($, 'a1', 'start')
+  const run = tool($, 'a1', 'sleep 60000')
+  await clock.advance(660_000)
+  await run
+  await clock.advance(SEC)
+  expect((await readAgents($))['a1']?.activeMs).toBe(60_000)
 })
 
 test('a Bash call repeated with a reworded description trips the repeat warning at the count', { options: { repeatCount: 3 } }, async ($, on) => {
@@ -392,7 +406,6 @@ test('a reload folds the read-back copy into a row made earlier', async ($, on) 
   expect(label(row)).toBe('Fix tests')
   expect(row.isTeammate).toBe(true)
   expect(row.status).toBe('idle')
-  expect(row.permissionMode).toBe('bypassPermissions')
   expect(row.tokens.input).toBe(5010)
   expect(row.activeMs).toBeGreaterThanOrEqual(3000)
   expect(row.turns).toBe(3)

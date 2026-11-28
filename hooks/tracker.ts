@@ -1,11 +1,12 @@
 import type { AgentStatus, TurnUsage } from 'claude-code'
 import type { AgentRow, RowStatus, Tokens, TurnSummary } from '../types'
-import { clean } from './clean.ts'
+import { clean } from './clean'
 
 // The record of the agents Claude runs: plain data and plain functions. Functions that depend on time take it as
 // `now` and none reads a clock, so a test can replay any run exactly.
 
-export type OpenCall = { agentId: string; isCounted: boolean }
+// `isCounted`: the call runs and its time counts. A call is made first and runs once its permission check is settled.
+export type OpenCall = { agentId: string; isNested: boolean; isCounted: boolean }
 export type Reported = { tokens: number; activeMs: number }
 export type Tracker = {
   agents: Record<string, AgentRow>
@@ -21,13 +22,10 @@ export type Tracker = {
   reported: Record<string, Reported>               // agentId → the totals already summarized; absent = never counted
 }
 export type SpawnInfo = { agentId: string; description: string; type: string; model: string; parentId?: string
-  runId?: string; isTeammate: boolean; permissionMode?: string; isResume: boolean }
+  runId?: string; isTeammate: boolean; isResume: boolean }
 
 // Tools that run another agent. That agent's work is counted on its own row, so the caller's clock does not run for them.
 export const NESTED_TOOLS: ReadonlySet<string> = new Set(['Agent', 'Workflow'])
-
-// Modes in which nobody is asked: every call is allowed outright, or a classifier decides at once.
-const NO_PROMPT_MODES: ReadonlySet<string> = new Set(['bypassPermissions', 'auto', 'dontAsk'])
 
 // Whether the engine's agent list is to be asked for now: never asked yet, the interval is over, or the clock was set
 // back (waiting for it to catch up could take any time).
@@ -89,7 +87,6 @@ export function noteSpawn(t: Tracker, s: SpawnInfo, now: number): AgentRow {
   // A field the spawn leaves out keeps what the row already has.
   if (s.parentId !== undefined) row.parentId = s.parentId
   if (s.runId !== undefined) row.runId = s.runId
-  if (s.permissionMode !== undefined) row.permissionMode = s.permissionMode
   row.status = row.isStopped ? stoppedStatus(row) : 'running'
   // A resume is the same agent running again, so it adds neither to the burst window nor to its run's count.
   if (!s.isResume) {
@@ -139,25 +136,24 @@ export function toolStarted(t: Tracker, c: { agentId: string; toolUseId: string;
     const run = t.repeats[c.agentId]
     return run?.key === c.key ? run.count : 0
   }
-  const isCounted = !NESTED_TOOLS.has(c.tool)
-  t.calls[c.toolUseId] = { agentId: c.agentId, isCounted }
+  t.calls[c.toolUseId] = { agentId: c.agentId, isNested: NESTED_TOOLS.has(c.tool), isCounted: false }
   row.openTools += 1
   row.lastTool = clean(c.tool)
-  if (isCounted) startWork(row, now)
   const last = t.repeats[c.agentId]
   const run = last !== undefined && last.key === c.key ? { key: c.key, count: last.count + 1 } : { key: c.key, count: 1 }
   t.repeats[c.agentId] = run
   return run.count
 }
 
-// The call now waits on a person: it leaves the busy time but stays open.
-export function toolAsked(t: Tracker, toolUseId: string, now: number): void {
+// The call starts to run (its permission check is settled), so its time counts from now: the wait for a prompt, a
+// classifier or a hook is left out. A nested call never counts, and a second signal for one call changes nothing.
+export function toolRunning(t: Tracker, toolUseId: string, now: number): void {
   const call = t.calls[toolUseId]
   if (call === undefined) return
   const row = ensureAgent(t, call.agentId, now)
-  if (!call.isCounted) return
-  call.isCounted = false
-  stopWork(row, now)
+  if (call.isNested || call.isCounted) return
+  call.isCounted = true
+  startWork(row, now)
 }
 
 // An 'aborted' call (the hook below it threw, so how the tool went is unknown) changes nothing of the failure streak.
@@ -199,11 +195,6 @@ export function activeMs(row: AgentRow, now: number): number {
 // are left out; they stay in `tokens.cacheRead` for the Details line.
 export function newTokens(tokens: Tokens): number {
   return tokens.input + tokens.cacheWrite + tokens.output
-}
-
-// Whether a permission check will wait on a person. In the modes that never ask, it will not.
-export function asksPerson(decision: string, approver: string | undefined, mode: string | undefined): boolean {
-  return decision === 'ask' && approver === 'person' && (mode === undefined || !NO_PROMPT_MODES.has(mode))
 }
 
 // What the agents did since the last report: each row's tokens and time beyond what `reported` holds, an interval
@@ -258,7 +249,6 @@ export function foldReadBack(t: Tracker, mine: AgentRow, copy: AgentRow): void {
   if (mine.runId === undefined && copy.runId !== undefined) mine.runId = copy.runId
   if (copy.isTeammate) mine.isTeammate = true
   if (mine.lastTool === undefined && copy.lastTool !== undefined) mine.lastTool = copy.lastTool
-  if (mine.permissionMode === undefined && copy.permissionMode !== undefined) mine.permissionMode = copy.permissionMode
   const before = t.reported[mine.id]
   markReported(t, copy)
   const now = t.reported[mine.id]

@@ -1,6 +1,6 @@
 import type { AgentRow, Tokens, TurnSummary } from '../types'
-import { clean } from './clean.ts'
-import { activeMs, newTokens } from './tracker.ts'
+import { clean } from './clean'
+import { activeMs, newTokens } from './tracker'
 
 // The words reinwatch shows for agents, numbers and turns. Each function depends only on its arguments, and the time
 // comes in as `now`, so a test can check every string exactly.
@@ -73,6 +73,14 @@ export function breakdownLine(row: { label: string; tokens: number; activeMs: nu
 
 export function summaryLine(s: TurnSummary, longestLabel: string): string {
   return `${plural(s.agents, 'agent')} · ${formatTokens(s.tokens)} tok · ${formatDuration(s.activeMs)} active combined · longest: "${longestLabel}" ${formatDuration(s.longest.activeMs)} active`
+}
+
+// How far the plan's 5-hour usage limit moved during a turn, in whole percent. Null when it did not move up a whole
+// point, or went down (the window started over during the turn, so what was used is not known).
+export function limitLine(from: number, to: number): string | null {
+  const a = Math.round(from)
+  const b = Math.round(to)
+  return b > a ? `5h limit ${a}% → ${b}% this turn` : null
 }
 
 // A cost estimate from the prices per million tokens. The usual cache ratios apply: a cache write costs 1.25x the input

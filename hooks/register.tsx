@@ -1,21 +1,21 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, Register, Timer } from 'claude-code'
 import type { AgentRow, Alert, Settings, StopRecord, Summary, Totals } from '../types'
-import type { ListCache, WatchActions } from './actions.ts'
-import { checkAgent, checkAll, checkSpawn, pruneDismissed } from './alerts.ts'
-import { clean } from './clean.ts'
-import { fingerprint } from './fingerprint.ts'
-import { cut, label, statusLine, summaryLine } from './format.ts'
-import { addTurn, HISTORY_KEY, localTime, parseDays, totals } from './history.ts'
-import { registerBand } from './band.tsx'
-import { PANE_ID, PANE_TITLE, registerPane } from './pane.tsx'
-import { redact } from './redact.ts'
-import { readSettings } from './settings.ts'
-import { isStopped, isStoppedIn, STOP_DENY, stoppedStep } from './stop.ts'
+import type { ListCache, WatchActions } from './actions'
+import { checkAgent, checkAll, checkSpawn, pruneDismissed } from './alerts'
+import { clean } from './clean'
+import { fingerprint } from './fingerprint'
+import { cut, label, limitLine, statusLine, summaryLine } from './format'
+import { addTurn, HISTORY_KEY, localTime, parseDays, totals } from './history'
+import { registerBand } from './band'
+import { PANE_ID, PANE_TITLE, registerPane } from './pane'
+import { redact } from './redact'
+import { readSettings } from './settings'
+import { isStopped, isStoppedIn, STOP_DENY, stoppedStep } from './stop'
 import {
-  activeMs, adoptReadBack, allowResume, asksPerson, endListed, endMainTurn, listDue, markStopped, newTokens, newTracker, noteSpawn, stepEnded, stepStarted, toolAsked, toolEnded, toolStarted, turnEnded, turnStarted,
+  activeMs, adoptReadBack, allowResume, endListed, endMainTurn, listDue, markStopped, newTokens, newTracker, noteSpawn, stepEnded, stepStarted, toolEnded, toolRunning, toolStarted, turnEnded, turnStarted,
   type Tracker,
-} from './tracker.ts'
+} from './tracker'
 
 // The wiring only: what the hooks do with the events, the state the module keeps, the tick and the flush.
 const KEEP_ALERTS = 50
@@ -54,11 +54,17 @@ const runtime: {
   alerts: Alert[]; dismissed: string[]; stops: StopRecord[]; fresh: Alert[]; dirty: boolean; lastStatus: string | undefined; ticker: Timer | null
   flushing: Promise<void> | null; again: boolean; adopted: boolean; adopting: Promise<void> | null; listedAt: number | null
   list: { at: number; list: AgentInfo[] } | null
+  limitAtTurnStart: number | null   // the 5-hour limit's percent used when the main turn began; null when not reported
 } = {
   tracker: newTracker(), settings: readSettings({}), live: null,
   alerts: [], dismissed: [], stops: [], fresh: [], dirty: false, lastStatus: undefined, ticker: null,
-  flushing: null, again: false, adopted: false, adopting: null, listedAt: null, list: null,
+  flushing: null, again: false, adopted: false, adopting: null, listedAt: null, list: null, limitAtTurnStart: null,
 }
+
+// The plan's 5-hour usage limit, in percent used, as the last model response reported it. Null off a subscription
+// (no limits are reported) and when the reading failed.
+const fiveHourUsed = (usage: { rateLimits: readonly { kind: string; percentUsed: number }[] } | null): number | null =>
+  usage?.rateLimits.find(l => l.kind === 'five_hour')?.percentUsed ?? null
 
 // Joins what the atoms hold into this instance, once. A reload keeps the atoms, so the rows, the warnings already
 // raised and the dismissals carry on; rows this instance made meanwhile are newer and stay (adoptReadBack folds the
@@ -325,7 +331,6 @@ export const register: Register = (on, options) => {
         ...(e.parentAgentId === undefined ? {} : { parentId: e.parentAgentId }),
         ...(e.workflow?.runId === undefined ? {} : { runId: e.workflow.runId }),
         isTeammate: e.isTeammate === true,
-        ...(e.permissionMode === undefined ? {} : { permissionMode: e.permissionMode }),
         isResume: e.resume !== undefined,
       }, now)
       runtime.fresh.push(...checkSpawn(t, e.workflow?.runId, runtime.settings, now))
@@ -341,8 +346,16 @@ export const register: Register = (on, options) => {
       runtime.dirty = true
     } else {
       await update($, summaryAtom, () => null)
+      runtime.limitAtTurnStart = fiveHourUsed(await $.session.usage().catch(() => null))
     }
     return r
+  })
+
+  // A session's first turn begins before any model response, so Claude Code has no 5-hour reading yet when it starts:
+  // the first one it pushes stands in. Each main turn's start reads the limit again.
+  on('session.measure', async ($, e, next) => {
+    if (runtime.limitAtTurnStart === null) runtime.limitAtTurnStart = fiveHourUsed(e)
+    return next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
@@ -361,7 +374,11 @@ export const register: Register = (on, options) => {
       if (s !== null) {
         const row = runtime.tracker.agents[s.longest.id]
         const longest = row === undefined ? `agent ${s.longest.id.slice(0, 8)}` : label(row)
-        const text = summaryLine(s, longest)
+        // On a subscription, how far the 5-hour limit moved during this main turn (other sessions' use included).
+        const from = runtime.limitAtTurnStart
+        const to = from === null ? null : fiveHourUsed(await $.session.usage().catch(() => null))
+        const limit = from === null || to === null ? null : limitLine(from, to)
+        const text = limit === null ? summaryLine(s, longest) : `${summaryLine(s, longest)} · ${limit}`
         const rows = s.rows.map(r => {
           const agent = runtime.tracker.agents[r.id]
           return { label: agent === undefined ? `agent ${r.id.slice(0, 8)}` : label(agent), tokens: r.tokens, activeMs: r.activeMs }
@@ -397,10 +414,14 @@ export const register: Register = (on, options) => {
     }
   })
 
+  // Every tool hook here matches subagents' calls only ({ agentId: /./ }). Claude Code's mod docs (for versions after
+  // 2.1.331) say a hook that may match a call keeps that call from moving to the background (Ctrl+B) and from
+  // streaming its output past the hook, so the main conversation's calls, which carry no agentId, never meet one.
+
   // The gate: denies every new tool call of an agent the user stopped. If it fails, only a stopped agent is denied.
   // It is registered before the observer below so that it is the outermost: a denied call never reaches the observer
-  // and is never counted. The matcher (any tool name) lets it sit beside the observing hook: the engine refuses two unmatched hooks on one event.
-  on('tool.call', { tool: /./ }, async ($, e, next) => {
+  // and is never counted.
+  on('tool.call', { agentId: /./ }, async ($, e, next) => {
     if (isStopped(runtime.tracker, e.agentId)) return { deny: STOP_DENY }
     // Before the read-back the tracker may not hold a Stop pressed before the reload, so the stored rows are asked.
     // A read that fails counts as "not stopped": a broken reinwatch must not hold up every agent.
@@ -409,8 +430,8 @@ export const register: Register = (on, options) => {
   })
     .catch(($, e, next) => (next.called ? next(e) : isStopped(runtime.tracker, e.agentId) ? { deny: STOP_DENY } : next(e)))
 
-  // Watches only: no .catch, so a failure here never stops the tool.
-  on('tool.call', async ($, e, next) => {
+  // Watches only: no .catch, so a failure here never stops the tool. The call's time starts at tool.run below.
+  on('tool.call', { agentId: /./ }, async ($, e, next) => {
     const agentId = e.agentId
     if (agentId === undefined) return next(e)
     const t = runtime.tracker
@@ -434,13 +455,11 @@ export const register: Register = (on, options) => {
     }
   })
 
-  on('tool.check', async ($, e, next) => {
-    const v = await next(e)
-    if (e.agentId !== undefined && e.tool_use_id !== undefined
-      && asksPerson(v.decision, e.approver, runtime.tracker.agents[e.agentId]?.permissionMode)) {
-      toolAsked(runtime.tracker, e.tool_use_id, await $.clock.now())
-      runtime.dirty = true
-    }
-    return v
+  // An allowed call starts to run: its time counts from here, so the wait for a permission check (a prompt, a classifier,
+  // a hook) is left out on every surface. Never raised for a refused call. Watches only, like the observer above.
+  on('tool.run', { agentId: /./ }, async ($, e, next) => {
+    toolRunning(runtime.tracker, e.tool_use_id, await $.clock.now())
+    runtime.dirty = true
+    return next(e)
   })
 }

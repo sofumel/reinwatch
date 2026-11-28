@@ -1,7 +1,7 @@
 import type { AgentInfo, RenderSurface } from 'claude-code'
 import type { AgentRow } from '../types'
-import { clean } from './clean.ts'
-import { redact } from './redact.ts'
+import { clean } from './clean'
+import { redact } from './redact'
 
 // What the pane and the band share: the buttons' words, the rules both apply to a row or a text, and the types of what
 // register.tsx hands them. Nothing here touches `$`: the engine refuses a `$` that is passed or stored, so the work that

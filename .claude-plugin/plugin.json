@@ -1,6 +1,6 @@
 {
   "name": "reinwatch",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "A token and runaway watchdog for the subagents, teammates and workflow agents Claude Code runs: per-agent tokens, warnings, notifications and history, with a way to stop one.",
   "author": { "name": "sofumel" },
   "license": "MIT",

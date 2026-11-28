@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
-import { isStoppedIn, STOP_DENY, STOP_REPLY } from '../hooks/stop.ts'
-import { mountPane, readAgents, spawn, standIns, start, step, tool, turn, type Mounted } from './helpers.ts'
+import { isStoppedIn, STOP_DENY, STOP_REPLY } from '../hooks/stop'
+import { mountPane, readAgents, spawn, standIns, start, step, tool, turn, type Mounted } from './helpers'
 
 const stopVia = async (ui: Mounted, id: string): Promise<void> => {
   await ui.press({ key: `${id}/stop` })

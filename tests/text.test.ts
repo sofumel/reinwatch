@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
-import { clean } from '../hooks/clean.ts'
-import { breakdownLine, costOf, cut, formatCost, formatDuration, formatTokens, label, plural, statusLabel, statusLine, summaryLine } from '../hooks/format.ts'
-import { redact } from '../hooks/redact.ts'
+import { clean } from '../hooks/clean'
+import { breakdownLine, costOf, cut, formatCost, formatDuration, formatTokens, label, limitLine, plural, statusLabel, statusLine, summaryLine } from '../hooks/format'
+import { redact } from '../hooks/redact'
 import type { AgentRow, TurnSummary } from '../types'
 
 const MIN = 60_000
@@ -333,4 +333,13 @@ test('formatCost: two decimals, $0.00 below half a cent, no decimals from 1000 w
   expect(formatCost(1000, '$')).toBe('$1,000')
   expect(formatCost(1234.56, '$')).toBe('$1,235')
   expect(formatCost(1234567, '¥')).toBe('¥1,234,567')
+})
+
+test('the 5-hour limit line shows a move up of a whole point, in whole percent', () => {
+  expect(limitLine(34, 41.2)).toBe('5h limit 34% → 41% this turn')
+  expect(limitLine(34.4, 34.6)).toBe('5h limit 34% → 35% this turn')
+  expect(limitLine(34.2, 34.4)).toBeNull()
+  expect(limitLine(41, 41)).toBeNull()
+  // The window started over during the turn: what moved is not known.
+  expect(limitLine(90, 3)).toBeNull()
 })

@@ -1,8 +1,8 @@
 import { expect, test } from 'claude-code/testing'
-import { ASK_TO_STOP } from '../hooks/actions.ts'
-import { dayOf, localTime } from '../hooks/history.ts'
+import { ASK_TO_STOP } from '../hooks/actions'
+import { dayOf, localTime } from '../hooks/history'
 import type { Summary } from '../types'
-import { buttonBoxes, columnBoxes, drawnTexts, mountBand, mountPane, readAgents, readState, seedStore, spawn, standIns, start, step, tool, turn, type Mounted } from './helpers.ts'
+import { buttonBoxes, columnBoxes, drawnTexts, mountBand, mountPane, readAgents, readState, seedStore, spawn, standIns, start, step, tool, turn, type Mounted } from './helpers'
 
 const SEC = 1000
 const MIN = 60_000
