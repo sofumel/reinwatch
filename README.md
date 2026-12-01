@@ -1,5 +1,5 @@
 <a id="reinwatch"></a>
-<h1 align="center">reinwatch</h1>
+<h1 align="center"><img src=".github/logo.png" alt="reinwatch" width="520"></h1>
 
 <p align="center">
   <a href="https://github.com/sofumel/reinwatch/actions/workflows/ci.yml"><img src="https://github.com/sofumel/reinwatch/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
