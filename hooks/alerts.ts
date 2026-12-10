@@ -1,6 +1,6 @@
 import type { Alert, AlertKind, AgentRow, Settings } from '../types'
 import { clean } from './clean'
-import { formatDuration, formatTokens, label } from './format'
+import { clockTime, formatDuration, formatTokens, label } from './format'
 import { activeMs, newTokens, type Tracker } from './tracker'
 
 // The warning rules: plain functions over the tracker. Each warning is raised once per key, and `t.fired` remembers it.
@@ -55,11 +55,14 @@ export function checkSpawn(t: Tracker, runId: string | undefined, s: Settings, n
   t.spawns = t.spawns.filter(at => at > now - s.burstWindowMs)
   const n = t.spawns.length
   // One warning per continuous burst: it fires when the count reaches the limit, and only a check that finds the
-  // count below the limit again ends the burst, so a later one can warn.
-  if (n < s.burstCount) t.burstActive = false
-  else if (!t.burstActive) {
-    t.burstActive = true
-    out.push(...raise(t, s, `burst:${now}`, 'burst', undefined, now, `${n} agents started within ${formatDuration(s.burstWindowMs)}`, { remember: false }))
+  // count below the limit again ends the burst, so a later one can warn. A muted burst is not followed at all, so the
+  // warning is free to fire once it is unmuted.
+  if (!s.muted.has('burst')) {
+    if (n < s.burstCount) t.burstActive = false
+    else if (!t.burstActive) {
+      t.burstActive = true
+      out.push(...raise(t, s, `burst:${now}`, 'burst', undefined, now, `${n} agents started within ${formatDuration(s.burstWindowMs)}`, { remember: false }))
+    }
   }
   if (runId !== undefined) {
     const started = t.runs[runId] ?? 0
@@ -91,6 +94,56 @@ export function pruneDismissed(dismissed: readonly string[], alerts: readonly Al
     if (at === null ? alerts.some(a => a.key === key) : at === newest) out.push(key)
   }
   return out
+}
+
+// The 5-hour limit's pace: readings of its percent used, each with every agent's new tokens at that moment.
+export type LimitSample = { at: number; percent: number; tokens: Record<string, number> }
+export type LimitWindow = { resetsAt: number | null; samples: LimitSample[] }
+
+// The pace is read over the last 15 minutes, and only from at least 5 minutes and a 3-point rise, so that one jump is
+// not taken for a pace.
+const LIMIT_LOOKBACK_MS = 15 * 60_000
+const LIMIT_MIN_SPAN_MS = 5 * 60_000
+const LIMIT_MIN_RISE = 3
+
+// Adds a reading. Another reset time (more than a minute from the window's), or a reading below the last one, is a new
+// window: the readings start over. A window keeps the reset time it was first read with, so its warning keeps one key
+// however the reported time wavers. Readings older than the look-back are dropped.
+export function noteLimit(w: LimitWindow, t: Tracker, percent: number, resetsAt: number | null, now: number): LimitWindow {
+  const last = w.samples.at(-1)
+  const isSameReset = resetsAt === null || w.resetsAt === null ? resetsAt === w.resetsAt : Math.abs(resetsAt - w.resetsAt) <= 60_000
+  const isNew = !isSameReset || (last !== undefined && percent < last.percent)
+  const kept = isNew ? [] : w.samples.filter(x => x.at >= now - LIMIT_LOOKBACK_MS)
+  const tokens: Record<string, number> = {}
+  for (const row of Object.values(t.agents)) tokens[row.id] = newTokens(row.tokens)
+  return { resetsAt: isNew ? resetsAt : w.resetsAt, samples: [...kept, { at: now, percent, tokens }] }
+}
+
+// The 5-hour limit, at the pace of the last 15 minutes, runs out before it resets while agents of this session take
+// tokens: one warning per window (its reset time), held by the agent that took the most new tokens over those minutes,
+// so its row's buttons come with it. The window is shared with other sessions, so it stays quiet while no agent here
+// took tokens.
+export function checkLimit(t: Tracker, s: Settings, samples: readonly LimitSample[], resetsAt: number | null, now: number): Alert[] {
+  if (resetsAt === null) return []
+  const recent = samples.filter(x => x.at >= now - LIMIT_LOOKBACK_MS && x.at <= now)
+  const first = recent[0]
+  const last = recent.at(-1)
+  if (first === undefined || last === undefined) return []
+  const span = last.at - first.at
+  const rise = last.percent - first.percent
+  if (span < LIMIT_MIN_SPAN_MS || rise < LIMIT_MIN_RISE || last.percent >= 100) return []
+  const runsOutAt = last.at + (100 - last.percent) * span / rise
+  if (runsOutAt >= resetsAt) return []
+  let top: { id: string; tokens: number } | null = null
+  for (const [id, n] of Object.entries(last.tokens)) {
+    const took = n - (first.tokens[id] ?? 0)
+    if (took > 0 && (top === null || took > top.tokens)) top = { id, tokens: took }
+  }
+  if (top === null) return []
+  const row = t.agents[top.id]
+  const name = row === undefined ? `agent ${top.id.slice(0, 8)}` : label(row)
+  return raise(t, s, `limit:${resetsAt}`, 'limit', top.id, now,
+    `At this pace the 5-hour limit runs out around ${clockTime(runsOutAt)} (resets ${clockTime(resetsAt)}); most tokens: "${name}" (${formatTokens(top.tokens)} in ${formatDuration(span)})`)
 }
 
 // The long-running check for every row that is working now; the other kinds are decided at their own events.

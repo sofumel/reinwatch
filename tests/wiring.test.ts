@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import { label } from '../hooks/format'
 import { STOP_DENY, STOP_REPLY } from '../hooks/stop'
 import type { Summary } from '../types'
-import { mountPane, readAgents, readAlerts, readState, seedStore, spawn, standIns, start, stateVersion, step, tool, turn } from './helpers'
+import { drawnTexts, end, handBack, mountPane, readAgents, readAlerts, readState, seedStore, spawn, standIns, start, stateLasts, stateVersion, step, tool, turn } from './helpers'
 
 const SEC = 1000
 const MIN = 60_000
@@ -250,11 +250,14 @@ test('a Stop from before a reload holds while the read-back still waits, and aft
   expect((await tool($, 'tm', 'ls')).deny).toBe(STOP_DENY)
   expect((await step($, 'tm')).result.answer).toBe(STOP_REPLY)
   expect([seen.toolRuns, seen.modelCalls]).toEqual([0, 0])
+  // Its report may still go back: the hand-back tool is let through.
+  expect((await handBack($, 'tm', STOP_REPLY)).deny).toBeUndefined()
+  expect([seen.toolRuns, seen.modelCalls]).toEqual([1, 0])
   release()
   await starting
   expect((await tool($, 'tm', 'pwd')).deny).toBe(STOP_DENY)
   expect((await step($, 'tm')).result.answer).toBe(STOP_REPLY)
-  expect([seen.toolRuns, seen.modelCalls]).toEqual([0, 0])
+  expect([seen.toolRuns, seen.modelCalls]).toEqual([1, 0])
 })
 
 test('a read-back that fails is tried again on the tick, and nothing is written over the stored rows meanwhile', async ($, on) => {
@@ -732,4 +735,101 @@ test('a subagent turn that ends with no Stop confirm open writes no confirm', as
   await turn($, 'a1', 'end')
   await clock.advance(SEC)
   expect(stateVersion('confirm')).toBe(before)
+})
+
+test('a Stop record names an agent first seen mid-run as its pane row does', async ($, on) => {
+  const { clock } = standIns(on, [{ id: 'a1', description: 'Background job', type: 'general-purpose', status: 'running' } as never])
+  await start($)
+  // First seen mid-run: no spawn, so the row itself has no description; the agent list has one.
+  await step($, 'a1')
+  await clock.advance(11 * SEC)
+  const ui = await mountPane($, 'terminal')
+  await ui.press({ key: 'a1/stop' })
+  await ui.press({ key: 'a1/confirm' })
+  await clock.advance(SEC)
+  expect(((await readState($, 'stops')) as { label: string }[])[0]?.label).toBe('Background job')
+  await ui.unmount()
+})
+
+test('a busy second writes only the values that changed', async ($, on) => {
+  const { clock, setUsage } = standIns(on)
+  await start($)
+  await spawn($, 'a1')
+  await turn($, 'a1', 'start')
+  await clock.advance(SEC)
+  const before = ['agents', 'alerts', 'dismissed', 'stops'].map(stateVersion)
+  setUsage(usage({ input_tokens: 10 }))
+  await step($, 'a1')
+  await clock.advance(SEC)
+  const after = ['agents', 'alerts', 'dismissed', 'stops'].map(stateVersion)
+  expect(after[0]).toBeGreaterThan(before[0] ?? 0)
+  expect(after.slice(1)).toEqual(before.slice(1))
+})
+
+test('warnings, dismissals and Stop records are kept with the conversation, the rows are not', async ($, on) => {
+  const { clock } = standIns(on)
+  await start($)
+  await spawn($, 'a1')
+  await turn($, 'a1', 'start')
+  await clock.advance(SEC)
+  const ui = await mountPane($, 'terminal')
+  await ui.press({ key: 'a1/stop' })
+  await ui.press({ key: 'a1/confirm' })
+  await clock.advance(SEC)
+  expect(['alerts', 'dismissed', 'stops'].map(stateLasts)).toEqual(['transcript', 'transcript', 'transcript'])
+  expect(stateLasts('agents')).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a resumed session shows its kept warnings and Stop records, with no rows to go with them', async ($, on) => {
+  const { clock, seen } = standIns(on)
+  const warning = { key: 'repeat:a1', kind: 'repeat', agentId: 'a1', at: 5, text: '"Fix tests" made the same Bash call 5 times in a row' }
+  const record = { id: 'a1', label: 'Fix tests', at: 6, tokens: 1200, activeMs: 4000, lastTool: 'Bash' }
+  // What a resume brings back: the kept values, and no rows (those are not kept).
+  on('state.get', async (_, e, next) => {
+    if (e.key === 'alerts') return { value: { value: { shape: 'alerts-1', value: [warning] }, version: 1 } }
+    if (e.key === 'stops') return { value: { value: { shape: 'stops-1', value: [record] }, version: 1 } }
+    return next(e)
+  })
+  await start($)
+  await clock.advance(SEC)
+  const ui = await mountPane($, 'terminal')
+  const texts = await drawnTexts(ui)
+  expect(texts.some(t => t.includes('made the same Bash call 5 times in a row'))).toBe(true)
+  expect(texts).toContain('Stopped (1)')
+  expect(seen.notices).toEqual([])
+  await ui.unmount()
+})
+
+test('after /clear or /resume the process starts from the new session records, not those of the last one', { options: { repeatCount: 2 } }, async ($, on) => {
+  const { clock } = standIns(on)
+  // The process goes on under a new session with no session.start for it. The new session has none of the last one's
+  // warnings unless the engine brings kept ones back: its read-back finds them empty. Answered once per value, as the
+  // read-back reads each once.
+  const fresh = new Set<string>()
+  on('state.get', async (_, e, next) => {
+    if (fresh.has(e.key)) {
+      fresh.delete(e.key)
+      if (e.key === 'alerts') return { value: { value: { shape: 'alerts-1', value: [] }, version: 0 } }
+      if (e.key === 'agents') return { value: { value: { shape: 'agents-1', value: {} }, version: 0 } }
+    }
+    return next(e)
+  })
+  await start($)
+  await spawn($, 'a1')
+  await turn($, 'a1', 'start')
+  await tool($, 'a1', 'ls')
+  await tool($, 'a1', 'ls')
+  await clock.advance(SEC)
+  expect((await readAlerts($)).map(a => a.key)).toEqual(['repeat:a1'])
+  fresh.add('alerts')
+  fresh.add('agents')
+  await end($, 'clear')
+  await clock.advance(SEC)
+  await spawn($, 'b1')
+  await turn($, 'b1', 'start')
+  await tool($, 'b1', 'ls')
+  await tool($, 'b1', 'ls')
+  await clock.advance(SEC)
+  expect((await readAlerts($)).map(a => a.key)).toEqual(['repeat:b1'])
 })

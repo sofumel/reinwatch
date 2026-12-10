@@ -5,14 +5,14 @@ Thanks! Bug fixes, docs and features are all welcome.
 **Philosophy**
 
 - A watchdog, not an autopilot: reinwatch shows and warns, and stops an agent only when you press Stop.
-- Nothing leaves your machine: no network access, shell commands or model calls, and nothing kept across sessions but the 30-day numbers.
+- Nothing leaves your machine: no network access, shell commands or model calls, and nothing kept across sessions but the 30-day numbers and, with the conversation, its warnings and Stop records.
 - Plain functions, tested: tracking, warnings, text and history live in pure modules (`hooks/tracker.ts`, `alerts.ts`, `format.ts`, `history.ts`); `hooks/register.tsx` only wires them to Claude Code's events.
 
 **Before you start**: for small fixes, just open a PR. For behavior changes or new features, open an issue first.
 
 ## Setup and tests
 
-You need Claude Code 2.1.326 or later and `tsc`.
+You need Claude Code 2.1.333 or later and `tsc`.
 
 ```sh
 claude plugin test .               # run the tests in tests/

@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
-import { checkAgent, checkAll, checkSpawn, pruneDismissed } from '../hooks/alerts'
+import { checkAgent, checkAll, checkLimit, checkSpawn, noteLimit, pruneDismissed, type LimitSample } from '../hooks/alerts'
+import { clockTime } from '../hooks/format'
 import { readSettings } from '../hooks/settings'
 import { newTokens, newTracker, noteSpawn, stepEnded, stepStarted, toolEnded, toolStarted, turnEnded, turnStarted, type Tracker } from '../hooks/tracker'
 
@@ -295,4 +296,89 @@ test('a muted burst and a muted run raise nothing', () => {
   for (let i = 0; i < 3; i++) spawn(t, `a${i}`, i * SEC, { runId: 'r1' })
   expect(checkSpawn(t, 'r1', m, 3 * SEC)).toEqual([])
   expect(t.fired['run:r1']).toBeUndefined()
+})
+
+const H = 60 * MIN
+// Readings of the 5-hour limit: [minute, percent used, each agent's new tokens then].
+const readings = (...rows: [number, number, Record<string, number>][]): LimitSample[] =>
+  rows.map(([m, percent, tokens]) => ({ at: m * MIN, percent, tokens }))
+const busy = (): Tracker => {
+  const t = newTracker()
+  spawn(t, 'a1')
+  spawn(t, 'a2', 0, { description: 'Explore the repo' })
+  return t
+}
+
+test('limit warns when the pace of the last minutes uses the 5-hour window up before it resets', () => {
+  const t = busy()
+  const w = readings([0, 40, { a1: 0, a2: 0 }], [10, 50, { a1: 2_000_000, a2: 500_000 }])
+  expect(checkLimit(t, s, w, 3 * H, 10 * MIN)).toEqual([{ key: `limit:${3 * H}`, kind: 'limit', agentId: 'a1', at: 10 * MIN,
+    text: `At this pace the 5-hour limit runs out around ${clockTime(H)} (resets ${clockTime(3 * H)}); most tokens: "Fix tests" (2M in 10m)` }])
+  // Once per window.
+  expect(checkLimit(t, s, w, 3 * H, 11 * MIN)).toEqual([])
+})
+
+test('limit stays quiet when the pace lasts past the reset', () => {
+  const w = readings([0, 40, { a1: 0 }], [10, 50, { a1: 2_000_000 }])
+  expect(checkLimit(busy(), s, w, 30 * MIN, 10 * MIN)).toEqual([])
+})
+
+test('limit needs 5 minutes and a 3-point rise, and skips a window already used up', () => {
+  expect(checkLimit(busy(), s, readings([0, 40, { a1: 0 }], [2, 45, { a1: 9 }]), 3 * H, 2 * MIN)).toEqual([])
+  expect(checkLimit(busy(), s, readings([0, 40, { a1: 0 }], [10, 42, { a1: 9 }]), 3 * H, 10 * MIN)).toEqual([])
+  expect(checkLimit(busy(), s, readings([0, 90, { a1: 0 }], [10, 100, { a1: 9 }]), 3 * H, 10 * MIN)).toEqual([])
+})
+
+test('limit stays quiet when no agent of this session took tokens meanwhile', () => {
+  const w = readings([0, 40, { a1: 7 }], [10, 50, { a1: 7 }])
+  expect(checkLimit(busy(), s, w, 3 * H, 10 * MIN)).toEqual([])
+})
+
+test('limit reads only the last 15 minutes', () => {
+  // Over all 40 minutes the pace would run out at minute 50; over the last 15 it is minute 60.
+  const w = readings([-30, 0, { a1: 0 }], [0, 40, { a1: 100 }], [10, 50, { a1: 2_000_100 }])
+  expect(checkLimit(busy(), s, w, 3 * H, 10 * MIN)[0]?.text).toBe(
+    `At this pace the 5-hour limit runs out around ${clockTime(H)} (resets ${clockTime(3 * H)}); most tokens: "Fix tests" (2M in 10m)`)
+})
+
+test('limit warns again in the next window, and never when muted', () => {
+  const t = busy()
+  const w = readings([0, 40, { a1: 0 }], [10, 50, { a1: 2_000_000 }])
+  expect(checkLimit(t, s, w, 3 * H, 10 * MIN).length).toBe(1)
+  expect(checkLimit(t, s, w, 8 * H, 10 * MIN)[0]?.key).toBe(`limit:${8 * H}`)
+  expect(checkLimit(busy(), readSettings({ mute: 'limit' }), w, 3 * H, 10 * MIN)).toEqual([])
+})
+
+test('noteLimit starts over in a new window and keeps 15 minutes of readings', () => {
+  const t = busy()
+  let w = noteLimit({ resetsAt: 3 * H, samples: [] }, t, 40, 3 * H, 0)
+  w = noteLimit(w, t, 45, 3 * H, 10 * MIN)
+  expect(w.samples.map(x => x.percent)).toEqual([40, 45])
+  expect(noteLimit(w, t, 50, 3 * H, 20 * MIN).samples.map(x => x.percent)).toEqual([45, 50])
+  // Another reset time, or a reading lower than the last, is a new window.
+  expect(noteLimit(w, t, 46, 8 * H, 11 * MIN).samples.map(x => x.percent)).toEqual([46])
+  expect(noteLimit(w, t, 3, 3 * H, 11 * MIN).samples.map(x => x.percent)).toEqual([3])
+})
+
+test('a muted burst leaves the burst state alone, so it warns once unmuted', () => {
+  const t = newTracker()
+  const muted = readSettings({ mute: 'burst' })
+  for (let i = 0; i < 10; i++) {
+    spawn(t, `a${i}`, i * SEC)
+    expect(checkSpawn(t, undefined, muted, i * SEC)).toEqual([])
+  }
+  expect(t.burstActive).toBe(false)
+  // With the warning on again, the burst still under way warns at the next start.
+  spawn(t, 'a10', 10 * SEC)
+  expect(checkSpawn(t, undefined, s, 10 * SEC).map(a => a.kind)).toEqual(['burst'])
+})
+
+test('noteLimit takes a reset time within a minute of the last one for the same window', () => {
+  const t = busy()
+  let w = noteLimit({ resetsAt: 3 * H, samples: [] }, t, 40, 3 * H, 0)
+  w = noteLimit(w, t, 45, 3 * H + 1000, 5 * MIN)
+  expect(w.samples.map(x => x.percent)).toEqual([40, 45])
+  // The window keeps the reset time it was first read with, so its warning keeps one key.
+  expect(w.resetsAt).toBe(3 * H)
+  expect(noteLimit(w, t, 46, 3 * H + 2 * MIN, 6 * MIN).samples.map(x => x.percent)).toEqual([46])
 })

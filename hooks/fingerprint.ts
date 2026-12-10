@@ -27,7 +27,12 @@ const fnv1a = (text: string): string => {
   return (hash >>> 0).toString(16).padStart(8, '0')
 }
 
+// A longer call is read at its start and its end, with its length, so a large Write costs no more than a small call.
+// Two calls that differ only in the middle of such an input share a key.
+const READ_CHARS = 32_768
+
 export const fingerprint = (tool: string, input: Readonly<Record<string, unknown>>): string => {
   const own = Object.fromEntries(Object.entries(input).filter(([key]) => !CALL_FIELDS.has(key) && !(key === 'description' && SHELL_TOOLS.has(tool))))
-  return fnv1a(`${tool}\u0000${JSON.stringify(sorted(own))}`)
+  const text = `${tool}\u0000${JSON.stringify(sorted(own))}`
+  return fnv1a(text.length <= 2 * READ_CHARS ? text : `${text.slice(0, READ_CHARS)}\u0000${text.slice(-READ_CHARS)}\u0000${text.length}`)
 }

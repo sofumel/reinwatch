@@ -29,7 +29,7 @@ export type AgentRow = {
   failStreak: number
   lastTool?: string          // the tool of its latest call, cleaned; absent in rows stored before it was kept
 }
-export type AlertKind = 'long' | 'tokens' | 'repeat' | 'failures' | 'burst' | 'run'
+export type AlertKind = 'long' | 'tokens' | 'repeat' | 'failures' | 'burst' | 'run' | 'limit'
 export type Alert = { key: string; kind: AlertKind; agentId?: string; at: number; text: string }
 export type TurnSummary = { agents: number; newAgents: number; tokens: number; activeMs: number; longest: { id: string; activeMs: number }; rows: { id: string; tokens: number; activeMs: number; totalTokens: number; totalActiveMs: number }[] }
 export type Summary = { text: string; at: number; rows: { label: string; tokens: number; activeMs: number }[] }

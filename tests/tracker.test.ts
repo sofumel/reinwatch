@@ -676,3 +676,14 @@ test('a tool start records the tool as the last one, cleaned', () => {
   call(t, 'a1', 'c2', 1, ' Read\n‮ ')
   expect(rowOf(t, 'a1').lastTool).toBe('Read')
 })
+
+test('fingerprint of a large input reads its start, its end and its length', () => {
+  const write = (mid: string, first = 'x', last = 'x', pad = 0) =>
+    ({ file_path: '/a', content: first + 'y'.repeat(200_000) + mid + 'y'.repeat(200_000 + pad) + last })
+  // Only the middle differs: not read.
+  expect(fingerprint('Write', write('a'))).toBe(fingerprint('Write', write('b')))
+  // A different start, end or length is a different call.
+  expect(fingerprint('Write', write('a', 'z'))).not.toBe(fingerprint('Write', write('a')))
+  expect(fingerprint('Write', write('a', 'x', 'z'))).not.toBe(fingerprint('Write', write('a')))
+  expect(fingerprint('Write', write('a', 'x', 'x', 1))).not.toBe(fingerprint('Write', write('a')))
+})

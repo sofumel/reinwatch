@@ -5,6 +5,8 @@ import type { AgentRow, Alert } from '../types'
 // The engine's side of a test: every hook here stands for something beneath the plugin.
 const BENEATH = 'beneath'
 const held = new Map<string, { value: unknown; version: number }>()
+// How each value was last written to last: 'transcript' when it is kept with the conversation.
+const lasting = new Map<string, string | undefined>()
 const stored = new Map<string, unknown>()
 
 export type Seen = {
@@ -29,6 +31,7 @@ export function standIns(on: On, listed: AgentInfo[] = [], answers: { view?: { d
   const seen: Seen = { opened: [], statuses: [], toasts: [], notices: [], views: [], sent: [], toolRuns: 0, modelCalls: 0 }
   const clock = mock.clock(on, { now: answers.now ?? 0 })
   held.clear()
+  lasting.clear()
   stored.clear()
   let usage: TurnUsage | null = null
   let holdMs = 0
@@ -49,7 +52,10 @@ export function standIns(on: On, listed: AgentInfo[] = [], answers: { view?: { d
     // A value with a shape tag is written as { shape, value }; one without is written as itself.
     const written = (e as { value?: unknown }).value
     const plain = typeof written === 'object' && written !== null && !Array.isArray(written) && 'shape' in written && 'value' in written ? (written as { value: unknown }).value : written
-    if (set?.isSet === true) held.set(e.key, { value: plain, version: set.version ?? 0 })
+    if (set?.isSet === true) {
+      held.set(e.key, { value: plain, version: set.version ?? 0 })
+      lasting.set(e.key, (e as { lasts?: string }).lasts)
+    }
     return r
   })
   // mock.store would register store.set itself, so $.store is stood in for here, keeping what the plugin writes.
@@ -101,8 +107,8 @@ export function standIns(on: On, listed: AgentInfo[] = [], answers: { view?: { d
 export const start: ($: Engine, surface?: 'terminal' | 'desktop') => Promise<unknown> =
   ($, surface = 'terminal') => $.session.start({ cwd: '/', surface, isInteractive: true })
 
-export const end: ($: Engine) => Promise<unknown> =
-  $ => $.session.end({ reason: 'prompt_input_exit', sessionId: 'test-session', resume: { id: 'test-session' } })
+export const end: ($: Engine, reason?: Parameters<Engine['session']['end']>[0]['reason']) => Promise<unknown> =
+  ($, reason = 'prompt_input_exit') => $.session.end({ reason, sessionId: 'test-session', resume: { id: 'test-session' } })
 
 export const spawn: ($: Engine, id: string, extra?: Partial<AgentSpawnInput>) => Promise<unknown> =
   ($, id, extra = {}) => $.agent.spawn({
@@ -110,18 +116,25 @@ export const spawn: ($: Engine, id: string, extra?: Partial<AgentSpawnInput>) =>
     provider: { plugin: 'engine', tier: 'core' }, parentModel: 'test-model', name: id, ...extra,
   } as AgentSpawnInput)
 
-export async function step($: Engine, agentId: string | undefined): Promise<{ kinds: string[]; result: TurnStepResult }> {
-  const s = $.turn.step({ turnId: `t-${agentId ?? 'main'}`, index: 0, model: 'test-model', messageCount: 1, ...(agentId === undefined ? {} : { agentId }) })
+// One step of a turn: by default the first step of the agent's turn `t-<agentId>`.
+export async function step($: Engine, agentId: string | undefined, index = 0, turnId = `t-${agentId ?? 'main'}`): Promise<{ kinds: string[]; chunks: TurnStepChunk[]; result: TurnStepResult }> {
+  const s = $.turn.step({ turnId, index, model: 'test-model', messageCount: 1, ...(agentId === undefined ? {} : { agentId }) })
   const kinds: string[] = []
+  const chunks: TurnStepChunk[] = []
   for (;;) {
     const n = await s.next()
-    if (n.done) return { kinds, result: n.value }
+    if (n.done) return { kinds, chunks, result: n.value }
     kinds.push(n.value.kind)
+    chunks.push(n.value)
   }
 }
 
 export const tool: ($: Engine, agentId: string | undefined, command: string) => Promise<ToolCallResult> =
   ($, agentId, command) => $.tool.call({ tool: 'Bash', command, ...(agentId === undefined ? {} : { agentId }) })
+
+// An agent's call of Claude Code's hand-back tool, which delivers its report and ends its run.
+export const handBack: ($: Engine, agentId: string, message: string) => Promise<ToolCallResult> =
+  ($, agentId, message) => $.tool.call({ tool: 'SubagentHandback', message, agentId } as never)
 
 export const turn: ($: Engine, agentId: string | undefined, phase: 'start' | 'end', reason?: TurnCompleteReason) => Promise<unknown> =
   ($, agentId, phase, reason = 'answer') => {
@@ -134,6 +147,7 @@ export const turn: ($: Engine, agentId: string | undefined, phase: 'start' | 'en
 
 // What the plugin last wrote to one of its values, and how many writes that value has had (0 before the first).
 export const stateVersion = (key: string): number => held.get(key)?.version ?? 0
+export const stateLasts = (key: string): string | undefined => lasting.get(key)
 export const readAgents = async (_$: Engine): Promise<Record<string, AgentRow>> => (held.get('agents')?.value ?? {}) as Record<string, AgentRow>
 export const readAlerts = async (_$: Engine): Promise<Alert[]> => (held.get('alerts')?.value ?? []) as Alert[]
 

@@ -808,3 +808,23 @@ test('no Peaks line without history', async ($, on) => {
   expect((await texts(ui)).some(t => t.startsWith('Peaks:'))).toBe(false)
   await ui.unmount()
 })
+
+test('the pane draws its headings semibold, not with the deprecated bold', { options: { repeatCount: 2 } }, async ($, on) => {
+  const { clock } = standIns(on, [info('a1')])
+  await start($)
+  await spawn($, 'w1', { workflow: { runId: 'wf_1' } } as never)
+  await spawn($, 'a1')
+  await clock.advance(2 * SEC)
+  const ui = await mountPane($, 'terminal')
+  const texts: Record<string, unknown>[] = []
+  const walk = (node: unknown): void => {
+    if (typeof node !== 'object' || node === null) return
+    const n = node as { type?: string; props?: Record<string, unknown>; children?: unknown[] }
+    if (n.type === 'Text') texts.push(n.props ?? {})
+    ;(n.children ?? []).forEach(walk)
+  }
+  walk(await ui.drawn())
+  expect(texts.filter(p => 'bold' in p)).toEqual([])
+  expect(texts.filter(p => p.weight === 'semibold').length).toBeGreaterThanOrEqual(2)
+  await ui.unmount()
+})

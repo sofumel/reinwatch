@@ -25,3 +25,12 @@ test("the tool hooks match subagents' calls only", () => {
     expect(agentId instanceof RegExp && agentId.test('a1')).toBe(true)
   }
 })
+
+// The main conversation's replies stream through every hook on turn.step chunk by chunk, so reinwatch, which counts
+// subagents only, must not hook them.
+test("the model-stream hook matches subagents' steps only", () => {
+  const steps = registrations().filter(r => r.event === 'turn.step')
+  expect(steps.length).toBe(1)
+  const agentId = (steps[0]?.matcher as { agentId?: unknown } | undefined)?.agentId
+  expect(agentId instanceof RegExp && agentId.test('a1')).toBe(true)
+})

@@ -2,7 +2,7 @@ import type { On } from 'claude-code'
 import { expect, test, type Engine } from 'claude-code/testing'
 import { addTurn, dayOf, HISTORY_KEY, localTime, parseDays, totals } from '../hooks/history'
 import type { Summary, TurnSummary } from '../types'
-import { end, mountPane, readState, readStore, seedStore, spawn, standIns, start, step, tool, turn } from './helpers'
+import { end, mountPane, readAlerts, readState, readStore, seedStore, spawn, standIns, start, step, tool, turn } from './helpers'
 
 const now = Date.UTC(2026, 10, 3, 12)
 const DAY = 86_400_000
@@ -344,4 +344,27 @@ test("on a session's first turn the 5-hour limit starts from the first reading C
   await turn($, undefined, 'end')
   expect((await readState($, 'summary') as Summary | null)?.text)
     .toBe('1 agent · 1.2k tok · 0s active combined · longest: "Background job" 0s active · 5h limit 34% → 41% this turn')
+})
+
+test('the 5-hour limit warning comes from the readings Claude Code pushes while an agent works', { timeoutMs: 30_000 }, async ($, on) => {
+  const t0 = Date.UTC(2026, 10, 5, 12)
+  const { clock, setUsage } = standIns(on, [], { now: t0 })
+  const resetsAt = t0 + 3 * 3_600_000
+  const measure = (percent: number) => $.session.measure({ context: { window: 200_000 },
+    rateLimits: [{ kind: 'five_hour', percentUsed: percent, resetsAt: new Date(resetsAt).toISOString() }], changed: ['rateLimits'] })
+  await start($)
+  await spawn($, 'a1')
+  await turn($, 'a1', 'start')
+  await measure(40)
+  setUsage(usage)
+  await clock.advance(5 * 60_000)
+  await step($, 'a1')
+  await measure(45)
+  await clock.advance(5 * 60_000)
+  await step($, 'a1')
+  await measure(50)
+  await clock.advance(SEC)
+  const alert = (await readAlerts($)).find(a => a.kind === 'limit')
+  expect(alert?.key).toBe(`limit:${resetsAt}`)
+  expect(alert?.agentId).toBe('a1')
 })

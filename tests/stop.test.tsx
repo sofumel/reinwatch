@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import { isStoppedIn, STOP_DENY, STOP_REPLY } from '../hooks/stop'
-import { mountPane, readAgents, spawn, standIns, start, step, tool, turn, type Mounted } from './helpers'
+import { handBack, mountPane, readAgents, spawn, standIns, start, step, tool, turn, type Mounted } from './helpers'
 
 const stopVia = async (ui: Mounted, id: string): Promise<void> => {
   await ui.press({ key: `${id}/stop` })
@@ -41,6 +41,63 @@ test('after Stop, the next step makes no model request and answers the stopped r
   await clock.advance(2000)
   const after = (await readAgents($))['a1']!
   expect({ busy: after.busy, activeMs: after.activeMs, tokens: after.tokens }).toEqual(counted)
+  await ui.unmount()
+})
+
+// In auto mode Claude Code wants an agent's report through its hand-back tool: after a run that ends with text alone it
+// asks again, in the same turn, and in the end tells the main conversation that no report came.
+test('asked again in the same turn, a stopped agent hands the stopped reply back with the hand-back tool, once', async ($, on) => {
+  const { seen, clock } = standIns(on)
+  await start($)
+  await spawn($, 'a1')
+  await turn($, 'a1', 'start')
+  await clock.advance(2000)
+  const ui = await mountPane($, 'terminal')
+  await stopVia(ui, 'a1')
+  const before = seen.modelCalls
+  expect((await step($, 'a1', 0)).result).toMatchObject({ answer: STOP_REPLY, toolUses: [], stopReason: 'end_turn' })
+  const again = await step($, 'a1', 1)
+  expect(again.kinds).toEqual(['tool', 'input', 'stop'])
+  expect(again.chunks[0]).toMatchObject({ kind: 'tool', index: 0, name: 'SubagentHandback' })
+  // The call's id goes to the model API with the rest of the run if the agent is resumed: it must be one the API takes.
+  expect((again.chunks[0] as { id: string }).id).toMatch(/^toolu_[A-Za-z0-9]+$/)
+  expect(JSON.parse((again.chunks[1] as { json: string }).json)).toEqual({ message: STOP_REPLY })
+  expect(again.result).toMatchObject({ answer: '', toolUses: [{ name: 'SubagentHandback', input: { message: STOP_REPLY } }], stopReason: 'tool_use' })
+  // Once: a step after that is answered with text again.
+  expect((await step($, 'a1', 2)).result).toMatchObject({ answer: STOP_REPLY, toolUses: [], stopReason: 'end_turn' })
+  expect(seen.modelCalls).toBe(before)
+  await ui.unmount()
+})
+
+test("a stopped agent's step in a new turn, or one that is not the next, is answered with text", async ($, on) => {
+  const { clock } = standIns(on)
+  await start($)
+  await spawn($, 'a1')
+  await turn($, 'a1', 'start')
+  await clock.advance(2000)
+  const ui = await mountPane($, 'terminal')
+  await stopVia(ui, 'a1')
+  const handedBack = [{ name: 'SubagentHandback', input: { message: STOP_REPLY } }]
+  expect((await step($, 'a1', 0, 't-1')).result.toolUses).toEqual([])
+  expect((await step($, 'a1', 1, 't-2')).result.toolUses).toEqual([])
+  expect((await step($, 'a1', 3, 't-2')).result.toolUses).toEqual([])
+  expect((await step($, 'a1', 4, 't-2')).result.toolUses).toEqual(handedBack)
+  await ui.unmount()
+})
+
+test('a stopped agent may still hand its report back; its other calls stay denied', async ($, on) => {
+  const { seen, clock } = standIns(on)
+  await start($)
+  await spawn($, 'a1')
+  await turn($, 'a1', 'start')
+  await clock.advance(2000)
+  const ui = await mountPane($, 'terminal')
+  await stopVia(ui, 'a1')
+  const runs = seen.toolRuns
+  expect((await handBack($, 'a1', STOP_REPLY)).deny).toBeUndefined()
+  expect(seen.toolRuns).toBe(runs + 1)
+  expect((await tool($, 'a1', 'ls')).deny).toBe(STOP_DENY)
+  expect(seen.toolRuns).toBe(runs + 1)
   await ui.unmount()
 })
 

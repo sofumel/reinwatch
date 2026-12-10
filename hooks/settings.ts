@@ -30,7 +30,7 @@ const count = (v: unknown, fallback: number): number => {
 
 const flag = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback)
 
-const KINDS: readonly AlertKind[] = ['long', 'tokens', 'repeat', 'failures', 'burst', 'run']
+const KINDS: readonly AlertKind[] = ['long', 'tokens', 'repeat', 'failures', 'burst', 'run', 'limit']
 
 // A comma-separated list of warning kinds; case and spaces do not matter, and a word that is no kind is ignored.
 const kinds = (v: unknown): ReadonlySet<AlertKind> => {

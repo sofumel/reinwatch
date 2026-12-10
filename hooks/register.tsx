@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { AgentInfo, Register, Timer } from 'claude-code'
 import type { AgentRow, Alert, Settings, StopRecord, Summary, Totals } from '../types'
 import type { ListCache, WatchActions } from './actions'
-import { checkAgent, checkAll, checkSpawn, pruneDismissed } from './alerts'
+import { checkAgent, checkAll, checkLimit, checkSpawn, noteLimit, pruneDismissed, type LimitWindow } from './alerts'
 import { clean } from './clean'
 import { fingerprint } from './fingerprint'
 import { cut, label, limitLine, statusLine, summaryLine } from './format'
@@ -11,7 +11,7 @@ import { registerBand } from './band'
 import { PANE_ID, PANE_TITLE, registerPane } from './pane'
 import { redact } from './redact'
 import { readSettings } from './settings'
-import { isStopped, isStoppedIn, STOP_DENY, stoppedStep } from './stop'
+import { HANDBACK_TOOL, isStopped, isStoppedIn, STOP_DENY, stoppedStep, type StopAnswers } from './stop'
 import {
   activeMs, adoptReadBack, allowResume, endListed, endMainTurn, listDue, markStopped, newTokens, newTracker, noteSpawn, stepEnded, stepStarted, toolEnded, toolRunning, toolStarted, turnEnded, turnStarted,
   type Tracker,
@@ -39,7 +39,7 @@ type Stored = { rows: Record<string, AgentRow>; alerts: Alert[]; dismissed: stri
 type Live = {
   now: () => Promise<number>
   status: (text: string | undefined) => void
-  write: (rows: Record<string, AgentRow>, alerts: Alert[], dismissed: string[], stops: StopRecord[]) => Promise<void>
+  write: (parts: Partial<Stored>) => Promise<void>   // writes the values given, and only those
   redraw: () => void
   notify: (text: string) => Promise<void>
   open: () => Promise<void>
@@ -55,10 +55,39 @@ const runtime: {
   flushing: Promise<void> | null; again: boolean; adopted: boolean; adopting: Promise<void> | null; listedAt: number | null
   list: { at: number; list: AgentInfo[] } | null
   limitAtTurnStart: number | null   // the 5-hour limit's percent used when the main turn began; null when not reported
+  limit: LimitWindow                // the 5-hour limit's recent readings, for its pace
+  written: Record<keyof Stored, string>   // each value as last written, as JSON ('' before the first write)
+  isSwitching: boolean              // session.end for /clear or /resume is under way: ticks wait for the new session
+  stopAnswers: StopAnswers          // the step last answered for each stopped agent
 } = {
   tracker: newTracker(), settings: readSettings({}), live: null,
   alerts: [], dismissed: [], stops: [], fresh: [], dirty: false, lastStatus: undefined, ticker: null,
   flushing: null, again: false, adopted: false, adopting: null, listedAt: null, list: null, limitAtTurnStart: null,
+  limit: { resetsAt: null, samples: [] },
+  written: { rows: '', alerts: '', dismissed: '', stops: '' },
+  isSwitching: false,
+  stopAnswers: new Map(),
+}
+
+// The process goes on under another session (/clear, /resume), with no session.start for it: what this one holds is
+// the last session's, so it starts over, and the next tick's read-back takes up what the engine brought back for the
+// new one. The ticker and the engine calls carry on.
+function startOver(): void {
+  runtime.tracker = newTracker()
+  runtime.alerts = []
+  runtime.dismissed = []
+  runtime.stops = []
+  runtime.fresh = []
+  runtime.dirty = false
+  runtime.lastStatus = undefined
+  runtime.adopted = false
+  runtime.adopting = null
+  runtime.listedAt = null
+  runtime.list = null
+  runtime.limitAtTurnStart = null
+  runtime.limit = { resetsAt: null, samples: [] }
+  runtime.written = { rows: '', alerts: '', dismissed: '', stops: '' }
+  runtime.stopAnswers = new Map()
 }
 
 // The plan's 5-hour usage limit, in percent used, as the last model response reported it. Null off a subscription
@@ -175,14 +204,22 @@ async function writeOut(): Promise<void> {
   if (runtime.dirty) {
     runtime.dirty = false
     runtime.dismissed = pruneDismissed(runtime.dismissed, runtime.alerts)
-    const rows = JSON.parse(JSON.stringify(runtime.tracker.agents))
-    const alerts = [...runtime.alerts]
-    const dismissed = [...runtime.dismissed]
-    const stops = [...runtime.stops]
+    // Only the values that changed since the last write go out: each write redraws whatever reads that value, and
+    // while agents work it is mostly the rows alone that change.
+    const text = {
+      rows: JSON.stringify(runtime.tracker.agents), alerts: JSON.stringify(runtime.alerts),
+      dismissed: JSON.stringify(runtime.dismissed), stops: JSON.stringify(runtime.stops),
+    }
+    const parts: Partial<Stored> = {}
+    if (text.rows !== runtime.written.rows) parts.rows = JSON.parse(text.rows)
+    if (text.alerts !== runtime.written.alerts) parts.alerts = JSON.parse(text.alerts)
+    if (text.dismissed !== runtime.written.dismissed) parts.dismissed = JSON.parse(text.dismissed)
+    if (text.stops !== runtime.written.stops) parts.stops = JSON.parse(text.stops)
     try {
-      await live.write(rows, alerts, dismissed, stops)
+      if (Object.keys(parts).length > 0) await live.write(parts)
+      runtime.written = text
     } catch (error) {
-      // Nothing was stored: the next flush writes it again.
+      // Nothing is taken as stored: the next flush compares again and writes what still differs.
       runtime.dirty = true
       throw error
     }
@@ -199,7 +236,7 @@ async function writeOut(): Promise<void> {
 async function tick(): Promise<void> {
   const live = runtime.live
   // While a flush still runs this second is skipped; the next tick takes up whatever changed meanwhile.
-  if (live === null || runtime.flushing !== null) return
+  if (live === null || runtime.flushing !== null || runtime.isSwitching) return
   // No read-back yet: try it, and leave the rest to the next tick.
   if (!runtime.adopted) {
     await adopt(live).catch(() => undefined)
@@ -240,8 +277,14 @@ const actions: WatchActions = {
     const wasStopped = runtime.tracker.agents[agentId]?.isStopped === true
     const row = markStopped(runtime.tracker, agentId, now)
     if (!wasStopped) {
+      // Named as its pane row is: the row's own description and type, or else the agent list's (an agent first seen
+      // mid-run has none of its own), kept as a row keeps them.
+      const listed = runtime.list?.list.find(a => a.id === agentId)
+      const description = row.description
+        || (listed === undefined ? '' : cut(runtime.settings.redact ? redact(clean(listed.description)) : clean(listed.description), KEPT_TEXT))
+      const type = row.type || (listed === undefined ? '' : cut(clean(listed.type), KEPT_NAME))
       runtime.stops = [...runtime.stops, {
-        id: agentId, label: label(row), at: now, tokens: newTokens(row.tokens), activeMs: activeMs(row, now), lastTool: row.lastTool ?? '',
+        id: agentId, label: label({ id: row.id, description, type }), at: now, tokens: newTokens(row.tokens), activeMs: activeMs(row, now), lastTool: row.lastTool ?? '',
       }].slice(-KEEP_STOPS)
     }
     runtime.dirty = true
@@ -268,11 +311,14 @@ export const register: Register = (on, options) => {
     runtime.live = {
       now: () => $.clock.now(),
       status: text => { $.ui.status(text) },
-      write: async (rows, alerts, dismissed, stops) => {
-        await update($, agentsAtom, () => rows)
-        await update($, alertsAtom, () => alerts)
-        await update($, dismissedAtom, () => dismissed)
-        await update($, stopsAtom, () => stops)
+      // The warnings, their dismissals and the Stop records are kept with the conversation, so a resume or a fork brings
+      // them back and a rewind puts back what stood there; they are small. The rows are not: they grow with every agent
+      // and the engine keeps at most 100,000 characters a value.
+      write: async ({ rows, alerts, dismissed, stops }) => {
+        if (rows !== undefined) await update($, agentsAtom, () => rows)
+        if (alerts !== undefined) await update($, alertsAtom, () => alerts, { lasts: 'transcript' })
+        if (dismissed !== undefined) await update($, dismissedAtom, () => dismissed, { lasts: 'transcript' })
+        if (stops !== undefined) await update($, stopsAtom, () => stops, { lasts: 'transcript' })
       },
       redraw: () => { $.ui.invalidate('ui.render') },
       notify: async text => { await $.ui.notify(text, { title: 'reinwatch' }) },
@@ -303,10 +349,21 @@ export const register: Register = (on, options) => {
   // What no summary reported yet (work since the last main turn) goes to the 30-day store, not to the band. Best effort
   // within the engine's short bound at exit; a failure is left to reach the engine, which goes on with the end.
   on('session.end', async ($, e, next) => {
-    const now = await $.clock.now()
-    const s = endMainTurn(runtime.tracker, now)
-    if (s !== null) await $.store.set(HISTORY_KEY, addTurn(parseDays(await $.store.get(HISTORY_KEY)), s, localTime(now)))
-    return next(e)
+    // Started over first, before any wait, and ticks wait until the engine has ended this session, so no tick writes
+    // this session's records into the next one or reads this one's back as the next one's.
+    const tracker = runtime.tracker
+    if (e.reason === 'clear' || e.reason === 'resume') {
+      startOver()
+      runtime.isSwitching = true
+    }
+    try {
+      const now = await $.clock.now()
+      const s = endMainTurn(tracker, now)
+      if (s !== null) await $.store.set(HISTORY_KEY, addTurn(parseDays(await $.store.get(HISTORY_KEY)), s, localTime(now)))
+      return await next(e)
+    } finally {
+      runtime.isSwitching = false
+    }
   })
 
   on('command.run', { command: 'reinwatch' }, async $ => {
@@ -353,8 +410,19 @@ export const register: Register = (on, options) => {
 
   // A session's first turn begins before any model response, so Claude Code has no 5-hour reading yet when it starts:
   // the first one it pushes stands in. Each main turn's start reads the limit again.
+  // Each reading of the 5-hour limit also feeds its pace check: the warning when, at the pace of the last minutes, the
+  // limit runs out before it resets while agents here work (alerts.ts).
   on('session.measure', async ($, e, next) => {
     if (runtime.limitAtTurnStart === null) runtime.limitAtTurnStart = fiveHourUsed(e)
+    const five = e.rateLimits.find(l => l.kind === 'five_hour')
+    if (five !== undefined) {
+      const now = await $.clock.now()
+      const parsed = five.resetsAt === undefined ? Number.NaN : Date.parse(five.resetsAt)
+      const resetsAt = Number.isFinite(parsed) ? parsed : null
+      runtime.limit = noteLimit(runtime.limit, runtime.tracker, five.percentUsed, resetsAt, now)
+      runtime.fresh.push(...checkLimit(runtime.tracker, runtime.settings, runtime.limit.samples, runtime.limit.resetsAt, now))
+      runtime.dirty = true
+    }
     return next(e)
   })
 
@@ -392,11 +460,13 @@ export const register: Register = (on, options) => {
     return r
   })
 
-  on('turn.step', async function* ($, e, next) {
+  // Subagents' steps only ({ agentId: /./ }): a reply streams through every hook on turn.step chunk by chunk, so the
+  // main conversation's replies, which reinwatch does not count, never pass through this one.
+  on('turn.step', { agentId: /./ }, async function* ($, e, next) {
     const agentId = e.agentId
     if (agentId === undefined) return yield* next(e)
     // A stopped agent's step is answered here, before any time or tokens are counted and without a model request.
-    if (isStopped(runtime.tracker, agentId) || (!runtime.adopted && isStoppedIn(await read($, agentsAtom).catch(() => null), agentId))) return yield* stoppedStep(e)
+    if (isStopped(runtime.tracker, agentId) || (!runtime.adopted && isStoppedIn(await read($, agentsAtom).catch(() => null), agentId))) return yield* stoppedStep(e, runtime.stopAnswers)
     stepStarted(runtime.tracker, agentId, await $.clock.now())
     runtime.dirty = true
     let result: Awaited<ReturnType<typeof next>['result']> | undefined
@@ -422,6 +492,8 @@ export const register: Register = (on, options) => {
   // It is registered before the observer below so that it is the outermost: a denied call never reaches the observer
   // and is never counted.
   on('tool.call', { agentId: /./ }, async ($, e, next) => {
+    // The hand-back only delivers a report and ends the run, so a stopped agent may still make it (see stoppedStep).
+    if (e.tool === HANDBACK_TOOL) return next(e)
     if (isStopped(runtime.tracker, e.agentId)) return { deny: STOP_DENY }
     // Before the read-back the tracker may not hold a Stop pressed before the reload, so the stored rows are asked.
     // A read that fails counts as "not stopped": a broken reinwatch must not hold up every agent.

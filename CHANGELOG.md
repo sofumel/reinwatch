@@ -4,6 +4,27 @@ All notable changes to `reinwatch` are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] — 2026-12-10
+
+### Added
+
+- A **5-hour limit** warning: with a Claude subscription, it fires when the 5-hour usage limit would run out before it resets at the pace of the last 15 minutes, while agents of this session take tokens. It names the agent that took the most tokens meanwhile, with that agent's buttons; `mute: limit` silences it.
+- The warnings, their dismissals and the Stop records are kept with the conversation: resuming or forking a session brings them back. The agent rows are not kept.
+
+### Changed
+
+- Requires Claude Code 2.1.333 or later.
+- Lighter on Claude Code: the main conversation's replies no longer pass through reinwatch at all, a large tool input is fingerprinted from its start, end and length (a 1 MB Write takes about 7 ms instead of 90), and while agents work only the values that changed are written (one write a second instead of four).
+
+### Fixed
+
+- A stopped agent's reply now reaches the main conversation where Claude Code takes an agent's report only through its hand-back tool, as in auto mode. Before, the main conversation was told instead that no report came and to message the agent for it.
+- A Stop record names an agent first seen mid-run as its pane row does (from the agent list), not as `agent <id>`.
+- A new session in the same Claude Code (after `/clear` or `/resume`) starts from its own records instead of carrying over the last session's rows, warnings and Stop records.
+- The status line shows the name once: Claude Code already puts `reinwatch:` before it, so the line no longer reads `reinwatch: reinwatch: 1 warning`.
+- While the burst warning is muted, bursts are not tracked, so the warning works again as soon as it is unmuted.
+- The `notify` option's description says where notifications show: the terminal's own notifications, or your own Notification hook in the desktop app.
+
 ## [1.2.0] — 2026-11-28
 
 ### Added

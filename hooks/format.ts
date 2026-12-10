@@ -56,10 +56,11 @@ export function statusLabel(row: AgentRow): string {
 export const isWorking = (row: AgentRow): boolean => row.status === 'running' || row.status === 'stopping'
 
 // The one-line status: the working agents with their tokens and longest time, then the warnings.
-// Undefined when no agent is working and there is no warning.
+// Undefined when no agent is working and there is no warning. Claude Code draws the plugin's name before it, so the
+// line does not start with "reinwatch:" itself.
 export function statusLine(rows: readonly AgentRow[], warnings: number, now: number): string | undefined {
   const working = rows.filter(isWorking)
-  if (working.length === 0) return warnings > 0 ? `reinwatch: ${plural(warnings, 'warning')}` : undefined
+  if (working.length === 0) return warnings > 0 ? plural(warnings, 'warning') : undefined
   const tokens = working.reduce((sum, row) => sum + newTokens(row.tokens), 0)
   const longest = working.reduce((most, row) => Math.max(most, activeMs(row, now)), 0)
   const line = `agents ${working.length} running · ${formatTokens(tokens)} tok · ${formatDuration(longest)} active`
@@ -73,6 +74,11 @@ export function breakdownLine(row: { label: string; tokens: number; activeMs: nu
 
 export function summaryLine(s: TurnSummary, longestLabel: string): string {
   return `${plural(s.agents, 'agent')} · ${formatTokens(s.tokens)} tok · ${formatDuration(s.activeMs)} active combined · longest: "${longestLabel}" ${formatDuration(s.longest.activeMs)} active`
+}
+
+// A time of day as HH:MM in the person's zone (the offset as Date.getTimezoneOffset gives it: east of UTC is negative).
+export function clockTime(at: number, offsetMinutes: number = new Date(at).getTimezoneOffset()): string {
+  return new Date(at - offsetMinutes * 60_000).toISOString().slice(11, 16)
 }
 
 // How far the plan's 5-hour usage limit moved during a turn, in whole percent. Null when it did not move up a whole

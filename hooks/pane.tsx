@@ -125,7 +125,7 @@ export function registerPane(on: On, actions: WatchActions, isMasking: () => boo
 
     return (
       <Box flexDirection="column" gap="sm">
-        <Text bold>{heading}</Text>
+        <Text weight="semibold">{heading}</Text>
         {past !== null && <Text dimColor>{past}</Text>}
         {peaks !== null && <Text dimColor>{peaks}</Text>}
         {all.length === 0 && <Text dimColor>No agents yet in this session.</Text>}
@@ -154,7 +154,7 @@ export function registerPane(on: On, actions: WatchActions, isMasking: () => boo
               </Box>
             )
           }
-          if (line.kind === 'head') return <Box key={line.key}><Text bold>{line.text}</Text></Box>
+          if (line.kind === 'head') return <Box key={line.key}><Text weight="semibold">{line.text}</Text></Box>
           const row = line.row
           const id = row.id
           const name = nameOf(row)

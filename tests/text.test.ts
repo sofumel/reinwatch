@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import { clean } from '../hooks/clean'
-import { breakdownLine, costOf, cut, formatCost, formatDuration, formatTokens, label, limitLine, plural, statusLabel, statusLine, summaryLine } from '../hooks/format'
+import { breakdownLine, costOf, cut, formatCost, formatDuration, formatTokens, clockTime, label, limitLine, plural, statusLabel, statusLine, summaryLine } from '../hooks/format'
 import { redact } from '../hooks/redact'
 import type { AgentRow, TurnSummary } from '../types'
 
@@ -63,7 +63,7 @@ test('statusLine', () => {
   expect(statusLine([], 0, NOW)).toBeUndefined()
   expect(statusLine(running, 0, NOW)).toBe('agents 3 running · 500k tok · 12m active')
   expect(statusLine(running, 2, NOW)).toBe('agents 3 running · 500k tok · 12m active · 2 warnings')
-  expect(statusLine([row({ id: 'a1', status: 'done' }), row({ id: 'a2', status: 'done' })], 1, NOW)).toBe('reinwatch: 1 warning')
+  expect(statusLine([row({ id: 'a1', status: 'done' }), row({ id: 'a2', status: 'done' })], 1, NOW)).toBe('1 warning')
 })
 
 test('summaryLine', () => {
@@ -169,7 +169,7 @@ test('statusLine counts only the running and stopping rows', () => {
   ]
   expect(statusLine(rows, 0, NOW)).toBe('agents 2 running · 500 tok · 5m active')
   expect(statusLine(rows.slice(2), 0, NOW)).toBeUndefined()
-  expect(statusLine(rows.slice(2), 2, NOW)).toBe('reinwatch: 2 warnings')
+  expect(statusLine(rows.slice(2), 2, NOW)).toBe('2 warnings')
   expect(statusLine([row({ status: 'running' })], 1, NOW)).toBe('agents 1 running · 0 tok · 0s active · 1 warning')
 })
 
@@ -342,4 +342,11 @@ test('the 5-hour limit line shows a move up of a whole point, in whole percent',
   expect(limitLine(41, 41)).toBeNull()
   // The window started over during the turn: what moved is not known.
   expect(limitLine(90, 3)).toBeNull()
+})
+
+test('clockTime is the time of day in the given zone', () => {
+  const at = Date.UTC(2026, 10, 5, 15, 40)
+  expect(clockTime(at, 0)).toBe('15:40')
+  expect(clockTime(at, -540)).toBe('00:40')
+  expect(clockTime(at, 300)).toBe('10:40')
 })

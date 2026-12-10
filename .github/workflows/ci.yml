@@ -20,9 +20,9 @@ jobs:
         with:
           node-version: 22
 
-      # Pinned: the mod needs Claude Code 2.1.326 or later; bump this when you test on a newer one.
+      # Pinned: the mod needs Claude Code 2.1.333 or later; bump this when you test on a newer one.
       - name: Install Claude Code
-        run: npm install -g @anthropic-ai/claude-code@2.1.331
+        run: npm install -g @anthropic-ai/claude-code@2.1.335
 
       # Neither step needs a login. tsc -p . is left to contributors: the engine writes the API types
       # it needs only when a logged-in session loads the mod.
